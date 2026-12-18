@@ -422,6 +422,21 @@ def save_computer_control_enabled(enabled: bool) -> None:
     _patch_config(computer_control_enabled=bool(enabled))
 
 
+def get_screen_approval_mode() -> str:
+    """Return the screen-agent permission level, defaulting to guarded control."""
+    mode = str(load_api_keys().get("screen_approval_mode", "standard")).strip().lower()
+    return mode if mode in {"read_only", "standard", "confirm_each"} else "standard"
+
+
+def save_screen_approval_mode(mode: str) -> str:
+    """Persist one of the supported screen-agent permission levels."""
+    mode = str(mode or "").strip().lower()
+    if mode not in {"read_only", "standard", "confirm_each"}:
+        raise ValueError("screen approval mode must be read_only, standard, or confirm_each")
+    _patch_config(screen_approval_mode=mode)
+    return mode
+
+
 def get_input_device() -> str:
     """Microphone device name, or '' for the system default."""
     return (load_api_keys().get("input_device", "") or "").strip()

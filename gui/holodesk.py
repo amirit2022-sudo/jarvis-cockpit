@@ -16,7 +16,7 @@ class HoloDeskOverlay(QWidget):
     frame_ready = pyqtSignal(object, object, str)
     status_changed = pyqtSignal(str)
 
-    _PANELS = ("CLOCK", "SYSTEM", "JARVIS", "WEATHER", "NOTES")
+    _PANELS = ("CLOCK", "SYSTEM", "JARVIS", "WEATHER", "NOTES", "FOCUS")
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -35,9 +35,10 @@ class HoloDeskOverlay(QWidget):
         self._positions = {
             "CLOCK": (0.055, 0.14), "SYSTEM": (0.715, 0.13),
             "JARVIS": (0.385, 0.29), "WEATHER": (0.07, 0.59),
-            "NOTES": (0.72, 0.58),
+            "NOTES": (0.72, 0.58), "FOCUS": (0.37, 0.62),
         }
         self._hidden: set[str] = set()
+        self._focus_updates: list[dict] = []
         self._panel_rects: dict[str, QRectF] = {}
         self._dock_rects: list[tuple[QRectF, str]] = []
         self._dragging: str | None = None
@@ -49,6 +50,10 @@ class HoloDeskOverlay(QWidget):
         self._refresh_timer.timeout.connect(self._refresh_system)
         self._refresh_timer.start(2500)
         self._refresh_system()
+        self._focus_timer = QTimer(self)
+        self._focus_timer.timeout.connect(self._refresh_focus_topics)
+        self._focus_timer.start(15000)
+        self._refresh_focus_topics()
 
     def show_fullscreen(self) -> None:
         screen = self.screen() or QApplication.primaryScreen()
@@ -73,6 +78,14 @@ class HoloDeskOverlay(QWidget):
             )
         except (OSError, RuntimeError, IndexError, psutil.Error):
             self._system = (0, 0, 0)
+        self.update()
+
+    def _refresh_focus_topics(self) -> None:
+        try:
+            from actions.background_monitor import list_monitor_updates
+            self._focus_updates = list_monitor_updates()[:8]
+        except Exception:
+            self._focus_updates = []
         self.update()
 
     def _apply_frame(self, frame, pointer, action: str) -> None:
@@ -177,7 +190,7 @@ class HoloDeskOverlay(QWidget):
         scale = max(0.75, min(1.0, self.width() / 1366))
         sizes = {
             "CLOCK": (300, 184), "SYSTEM": (340, 184), "JARVIS": (352, 240),
-            "WEATHER": (300, 164), "NOTES": (340, 164),
+            "WEATHER": (300, 164), "NOTES": (340, 164), "FOCUS": (390, 190),
         }
         width, height = sizes[name]
         return width * scale, height * scale
@@ -247,9 +260,39 @@ class HoloDeskOverlay(QWidget):
 
         self._layout_panels()
         for name, rect in self._panel_rects.items():
-            self._panel(p, rect, name, "LIVE" if name == "SYSTEM" else "JARVIS")
+            panel_title = "FOCUS & UPDATES" if name == "FOCUS" else name
+            self._panel(p, rect, panel_title, "LIVE" if name == "SYSTEM" else "JARVIS")
             x, y = rect.left() + 18, rect.top() + 61
-            if name == "CLOCK":
+            if name == "FOCUS":
+                p.setPen(QColor(C.TEXT))
+                p.setFont(px_font(10, QFont.Weight.DemiBold))
+                if self._focus_updates:
+                    shown = self._focus_updates[:2]
+                    for i, item in enumerate(shown):
+                        line_y = y + i * 45
+                        p.setPen(QColor(C.PRI))
+                        p.drawText(QRectF(x, line_y, rect.width() - 36, 19),
+                                   Qt.AlignmentFlag.AlignVCenter,
+                                   f"• {str(item.get('topic') or '')[:42]}")
+                        p.setPen(QColor(C.TEXT_DIM))
+                        p.setFont(px_font(9))
+                        p.drawText(QRectF(x + 10, line_y + 18, rect.width() - 48, 25),
+                                   Qt.TextFlag.TextWordWrap,
+                                   str(item.get("title") or "Waiting for the first daily check")[:76])
+                        p.setFont(px_font(10, QFont.Weight.DemiBold))
+                    if len(self._focus_updates) > len(shown):
+                        p.setPen(QColor(C.TEXT_DIM))
+                        p.drawText(int(x), int(y + len(shown) * 45 + 2),
+                                   f"+ {len(self._focus_updates) - len(shown)} more watches")
+                else:
+                    p.setPen(QColor(C.TEXT_DIM))
+                    p.drawText(QRectF(x, y, rect.width() - 36, 54),
+                               Qt.TextFlag.TextWordWrap,
+                               "No topics yet. Say: follow [topic] daily, or follow [YouTube channel URL].")
+                p.setPen(QColor(C.PRI))
+                p.setFont(px_font(8, mono=True))
+                p.drawText(int(x), int(rect.bottom() - 20), "DAILY CHECK  /  NEW UPDATES SPOKEN ALOUD")
+            elif name == "CLOCK":
                 from datetime import datetime
                 now = datetime.now()
                 p.setPen(QColor(C.TEXT))
@@ -303,11 +346,11 @@ class HoloDeskOverlay(QWidget):
                 p.drawText(QRectF(x, y + 16, rect.width() - 36, 50),
                            Qt.TextFlag.TextWordWrap, detail)
 
-        dock_names = ("CLOCK", "SYSTEM", "WEATHER", "JARVIS", "NOTES", "GUIDE", "CLOSE")
+        dock_names = ("CLOCK", "SYSTEM", "WEATHER", "JARVIS", "NOTES", "FOCUS", "GUIDE", "CLOSE")
         self._dock_rects = []
         spacing = 12
-        item_w = min(72, max(48, (self.width() - 40 - spacing * 6) / 7))
-        total = item_w * 7 + spacing * 6
+        item_w = min(82, max(48, (self.width() - 40 - spacing * 7) / 8))
+        total = item_w * 8 + spacing * 7
         left = (self.width() - total) / 2
         top = self.height() - 82
         for index, name in enumerate(dock_names):
@@ -345,6 +388,7 @@ class HoloDeskOverlay(QWidget):
     def closeEvent(self, event) -> None:
         self._stop.set()
         self._refresh_timer.stop()
+        self._focus_timer.stop()
         if self._worker is not None and self._worker.is_alive():
             self._worker.join(timeout=0.2)
         super().closeEvent(event)

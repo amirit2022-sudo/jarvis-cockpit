@@ -500,8 +500,9 @@ TOOL_DECLARATIONS = [
     {
         "name": "manage_monitor",
         "description": (
-            "Add, remove, or list background monitoring topics. "
-            "RYZEN checks these topics once a day and alerts the user when there is a new development. "
+            "Add, remove, or list background focus/update subscriptions. "
+            "RYZEN checks topics once daily and gives a short daily update; YouTube channel links "
+            "using youtube.com/@handle or youtube.com/channel/UC... are followed for new uploads. "
             "Use 'add' when the user says 'monitor X', 'track X', 'follow X'. "
             "Use 'remove' when the user says 'stop monitoring X'. "
             "Use 'list' when the user asks what is being monitored. "

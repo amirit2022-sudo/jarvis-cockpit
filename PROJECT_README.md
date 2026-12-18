@@ -129,27 +129,38 @@ Core; a choice you already made is kept.
 
 ### 📬 Google Workspace and connected apps
 
-JARVIS includes Gmail search/read, Gmail sending, and read-only Google Calendar
-lookups. To connect an account:
+JARVIS includes Gmail search/read/reply/send and Google Calendar event lookup
+and creation. To connect an account:
 
 1. In Google Cloud, enable the Gmail API and Google Calendar API, configure the
    OAuth consent screen, and create an OAuth client of type **Desktop app**.
 2. Save the downloaded client JSON as `config/client_secret_google.json` (or
    choose another path in **PLUGINS → PLUGIN SETTINGS**).
 3. Open **PLUGINS → PLUGIN SETTINGS → CONNECT GOOGLE ACCOUNT** and approve the
-   requested Gmail read/send and Calendar read-only access in the browser.
+   requested Gmail read/send and Calendar event access in the browser.
 
 The OAuth token is stored encrypted with the local secret store in the ignored
 settings file; it is not written to source code or a token JSON file. Every
-outgoing email shows its full recipient, subject and body in a JARVIS
-confirmation prompt before Gmail is called. Calendar events are read-only.
+outgoing email and new Calendar events show their details in a JARVIS
+confirmation prompt before Google is called. Search Gmail, then say “reply to
+message [ID]” to keep the response in the existing thread. Calendar event
+creation requires a time with an explicit timezone offset.
+If Google was connected before this version, reconnect from PLUGINS → PLUGIN
+SETTINGS so the Calendar event permission is granted.
 
 The local **Clock** tool reports the computer's date, time and time zone, or
 opens its installed Clock app. Use the existing reminder tool for alarms.
 **Google Maps** opens a place search or directions in the browser; it does not
 claim to verify live traffic or arrival times. YouTube is handled by the
-existing `youtube_video` tool, and WhatsApp messaging by `send_message` (which
-reports when delivery could not be verified).
+existing `youtube_video` tool. WhatsApp `send_message` uses the verified driver
+when available, otherwise it uses Screen Control to verify the visible chat;
+it no longer types blindly if the driver is missing.
+The `whatsapp_chat` tool can search, read/summarize, draft without sending, or
+send the exact message the user requested after verifying the contact. It uses
+an accessibility-first fast path and falls back to screen control when the UI
+does not expose clear controls. `whatsapp_call` can place a voice or video call
+to a named WhatsApp contact after contact verification and on-screen approval.
+Both require Screen Control and a signed-in WhatsApp desktop session.
 
 ### 🔎 Public API directory
 
@@ -197,10 +208,15 @@ features already work and still require your on-screen confirmation.
   stop it. When you ask JARVIS to open an app by voice, its verified app tile
   is added and Holo Mat opens automatically if it was closed.
 * **Holo Desk** is a separate fullscreen, camera-backed workspace with clock,
-  system, voice, weather and notes widgets. Pinch a widget to move it; use the
+  system, voice, weather, notes, and **Focus & Updates** widgets. Pinch a widget to move it; use the
   bottom gesture dock to show or hide panels. The camera and hand tracking run
   locally, and the system mouse cursor is hidden while the desk is open. Say
   “open Holo Desk” or “close Holo Desk”, or use SETUP → HOLO DESK.
+  Say “follow AI safety daily” to add a topic, or “follow this YouTube channel
+  daily” with a `youtube.com/@handle` or `youtube.com/channel/UC…` link. Focus
+  & Updates lists the active watches; Ryzen gives a brief daily check and links
+  the latest public upload for followed channels. Say “stop following [topic]”
+  to remove one.
 * **Talk over JARVIS** is enabled by default: speak while JARVIS is answering
   to stop playback without clicking. Toggle it in CONTROLS; ESC and the
   interrupt button remain available.
