@@ -148,6 +148,8 @@ class MainWindow(QMainWindow):
         super().__init__()
         self._face_path = face_path
         self._cursor_pip: CursorPipOverlay | None = None
+        self._screen_agent_active = False
+        self._computer_control_active = False
         self._lasso_overlay: LassoSelectOverlay | None = None
         self._lasso_callback = None
 
@@ -2543,10 +2545,14 @@ class MainWindow(QMainWindow):
                 pass
 
     def _set_screen_agent_active(self, enabled: bool):
+        self._screen_agent_active = bool(enabled)
         root = getattr(self, "_hud_root", None) or self.centralWidget()
         if hasattr(root, "set_screen_agent_active"):
-            root.set_screen_agent_active(bool(enabled))
-        if enabled:
+            root.set_screen_agent_active(self._screen_agent_active)
+        self._sync_cursor_pip()
+
+    def _sync_cursor_pip(self):
+        if self._screen_agent_active or self._computer_control_active:
             if self._cursor_pip is None:
                 try:
                     self._cursor_pip = CursorPipOverlay()
@@ -2554,7 +2560,7 @@ class MainWindow(QMainWindow):
                     self._cursor_pip.raise_()
                 except Exception as exc:
                     self._cursor_pip = None
-                    self._log.append_log(f"SYS: Green cursor marker unavailable: {exc}")
+                    self._log.append_log(f"SYS: Cursor feedback unavailable: {exc}")
             return
         pip, self._cursor_pip = self._cursor_pip, None
         if pip is not None:
@@ -3625,6 +3631,8 @@ class MainWindow(QMainWindow):
     def _apply_computer_control_mode(self, enabled: bool, reconnect: bool = True):
         """Refresh the computer-control switch and its visible blue perimeter."""
         enabled = bool(enabled)
+        self._computer_control_active = enabled
+        self._sync_cursor_pip()
         if hasattr(self, "_computer_control_btn"):
             self._refresh_computer_control_btn()
         root = getattr(self, "_hud_root", None) or self.centralWidget()

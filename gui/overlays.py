@@ -2554,7 +2554,9 @@ for _cls in (SetupOverlay, CustomizeOverlay, PluginManagerOverlay, ConfirmBanner
 
 
 class CursorPipOverlay(QWidget):
-    """Small click-through green RYZEN marker that follows the desktop cursor."""
+    """Small click-through blue glow that follows the native desktop cursor."""
+
+    GLOW_S = 0.24
 
     def __init__(self):
         super().__init__(None)
@@ -2568,8 +2570,9 @@ class CursorPipOverlay(QWidget):
         self.setGeometry(self._desktop_rect())
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._follow)
-        self._timer.start(20)
+        self._timer.start(16)
         self._last_pos = None
+        self._glow_until = 0.0
 
     @staticmethod
     def _desktop_rect():
@@ -2583,25 +2586,28 @@ class CursorPipOverlay(QWidget):
 
     def _follow(self):
         pos = QCursor.pos()
-        if pos != self._last_pos:
+        now = time.monotonic()
+        moved = pos != self._last_pos
+        if moved:
             self._last_pos = pos
+            self._glow_until = now + self.GLOW_S
+        if moved or now < self._glow_until:
             self.update()
 
     def paintEvent(self, _event):
         pos = QCursor.pos() - self.geometry().topLeft()
-        x = min(max(2, pos.x() + 13), max(2, self.width() - 25))
-        y = min(max(2, pos.y() + 10), max(2, self.height() - 14))
+        x, y = pos.x(), pos.y()
+        remaining = max(0.0, min(1.0, (self._glow_until - time.monotonic()) / self.GLOW_S))
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(48, 255, 126, 42))
-        p.drawRoundedRect(QRectF(x - 3, y - 3, 25, 15), 7.5, 7.5)
-        p.setBrush(QColor("#31ff7a"))
-        p.drawRoundedRect(QRectF(x, y, 19, 9), 4.5, 4.5)
-        p.setBrush(QColor("#073d1b"))
-        p.drawEllipse(QRectF(x + 12, y + 2, 4, 4))
-        p.setBrush(QColor("#baffd0"))
-        p.drawEllipse(QRectF(x + 13, y + 3, 2, 2))
+        if remaining:
+            glow = QRadialGradient(QPointF(x + 8, y + 12), 21)
+            glow.setColorAt(0.0, QColor(25, 137, 255, int(105 * remaining)))
+            glow.setColorAt(0.55, QColor(25, 137, 255, int(42 * remaining)))
+            glow.setColorAt(1.0, QColor(25, 137, 255, 0))
+            p.setBrush(glow)
+            p.drawEllipse(QRectF(x - 13, y - 9, 42, 42))
         p.end()
 
 

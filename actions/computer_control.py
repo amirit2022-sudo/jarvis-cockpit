@@ -255,8 +255,8 @@ def _scroll(direction: str = "down", amount: int = 3) -> str:
 
 def _move(x: int, y: int) -> str:
     _require_pyautogui()
-    from core.screenact import Point, hover
-    result = hover(Point(int(x), int(y), origin="vision",
+    from core.screenact import Point, glide
+    result = glide(Point(int(x), int(y), origin="vision",
                          label="requested pointer position"))
     return str(result)
 

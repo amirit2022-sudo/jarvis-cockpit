@@ -408,6 +408,15 @@ class OffTarget(RuntimeError):
     """The cursor did not arrive where it was sent."""
 
 
+def _verify_landing(x: int, y: int) -> None:
+    try:
+        at_x, at_y = pyautogui.position()
+    except Exception as exc:
+        raise OffTarget("the cursor position could not be verified; nothing was pressed") from exc
+    if abs(int(at_x) - int(x)) > LANDING_SLACK_PX or abs(int(at_y) - int(y)) > LANDING_SLACK_PX:
+        raise OffTarget(f"the cursor was sent to {x},{y} but landed at {at_x},{at_y}")
+
+
 def _place(x: int, y: int, duration: float = MOVE_S) -> None:
     """Move the cursor to (x, y) and make sure it got there.
 
@@ -441,12 +450,6 @@ def _place(x: int, y: int, duration: float = MOVE_S) -> None:
                         f"nothing was pressed")
 
 
-def _move_to(point: Point) -> None:
-    _place(point.x, point.y)
-    if HOVER_S:
-        time.sleep(HOVER_S)
-
-
 # ---------------------------------------------------------------------------
 # Pointer
 # ---------------------------------------------------------------------------
@@ -474,7 +477,17 @@ def click(target: Target, *, button: str = "left", clicks: int = 1,
 
     warnings: list[str] = _aim_warnings(target)
     try:
-        _move_to(point)
+        # Use the same glide used by move/hover, then click the verified final
+        # position. The short settle lets hover-sensitive controls finish
+        # reacting before the button press is sent.
+        movement = glide(point)
+        if not movement.ok:
+            return _fail(action, movement.error or "the cursor did not reach the target",
+                         target=point.label, origin=point.origin,
+                         point=(point.x, point.y))
+        time.sleep(HOVER_S)
+        x, y = _off_the_stop(int(point.x), int(point.y))
+        _verify_landing(x, y)
 
         if _lands_on_self(point.x, point.y):
             return _fail(action, SELF_POINT, target=point.label,
@@ -696,20 +709,50 @@ def hover(target: Target) -> Act:
     them need this, and none of them needs a click that might commit to
     something.
     """
+    result = glide(target)
+    if not result.ok:
+        return result
+    return Act(ok=True, action="hover", target=result.target, origin=result.origin,
+               point=result.point, detail=result.detail)
+
+
+def glide(target: Target) -> Act:
+    """Move to a requested pointer position with a short, verified glide.
+
+    This is for explicit pointer movement, hover requests, and the final
+    approach for clicks. Other low-level placement (such as positioning over
+    a scroll container) keeps `_place`'s direct arrival so it does not trigger
+    hover menus unnecessarily.
+    """
     ok, why = available()
     if not ok:
-        return _fail("hover", why)
-    point, refusal = _resolve(target, "hover")
+        return _fail("move", why)
+    point, refusal = _resolve(target, "move")
     if refusal is not None:
         return refusal
     assert point is not None
     try:
-        _move_to(point)
+        from core import screenview
+        screenview.ensure_per_monitor_dpi()
+        x, y = _off_the_stop(int(point.x), int(point.y))
+        try:
+            start_x, start_y = pyautogui.position()
+            distance = ((x - int(start_x)) ** 2 + (y - int(start_y)) ** 2) ** 0.5
+        except Exception:
+            distance = 0
+        # Near moves stay snappy; across-screen moves have a visible glide but
+        # remain capped so navigation does not feel sluggish.
+        duration = min(0.48, max(0.12, distance / 3000.0))
+        pyautogui.moveTo(x, y, duration=duration, tween=pyautogui.easeInOutQuad)
+        _verify_landing(x, y)
     except Exception as e:
-        return _fail("hover", f"the cursor could not be moved: {e}",
-                     target=point.label, origin=point.origin)
-    return Act(ok=True, action="hover", target=point.label, origin=point.origin,
-               point=(point.x, point.y))
+        if type(e).__name__ == "FailSafeException":
+            return _fail("move", FAILSAFE, target=point.label, origin=point.origin,
+                         point=(point.x, point.y))
+        return _fail("move", f"the cursor could not be moved: {e}",
+                     target=point.label, origin=point.origin, point=(point.x, point.y))
+    return Act(ok=True, action="move", target=point.label, origin=point.origin,
+               point=(point.x, point.y), detail=f"glided to {x},{y}")
 
 
 def drag(start: Target, end: Target, *, duration: float = 0.45) -> Act:
