@@ -103,6 +103,21 @@ class TaskStore:
             return sorted((json.loads(json.dumps(t)) for t in self._tasks.values()),
                           key=lambda t: t.get("created", 0))
 
+    def delete(self, tid: str) -> bool:
+        """Remove one task record and its private working directory."""
+        with self._lock:
+            task = self._tasks.pop(str(tid or ""), None)
+            if task is None:
+                return False
+            task_id = str(task.get("id") or "")
+            for path in [self._path(task_id), *self.root.glob(f"{task_id}.*turns.json")]:
+                try:
+                    path.unlink()
+                except OSError:
+                    pass
+            shutil.rmtree(self.workdir(task_id), ignore_errors=True)
+            return True
+
     # ── checkpoints ──────────────────────────────────────────────────────────
     def _turns_path(self, tid: str, key: str = "") -> Path:
         return self.root / (f"{tid}.{key}.turns.json" if key else f"{tid}.turns.json")

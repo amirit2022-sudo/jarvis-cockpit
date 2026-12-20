@@ -193,6 +193,9 @@ class TaskEngine:
 
     def _recover(self) -> None:
         for t in self.store.all():
+            if t.get("clear_requested"):
+                self.store.delete(t["id"])
+                continue
             if t.get("status") != "running":
                 continue
             attempts = int(t.get("attempts") or 0) + 1
@@ -245,7 +248,24 @@ class TaskEngine:
         return self.store.get(tid)
 
     def list(self, limit: int = 20) -> list[dict]:
-        return list(reversed(self.store.all()))[:limit]
+        visible = [t for t in self.store.all() if not t.get("clear_requested")]
+        return list(reversed(visible))[:limit]
+
+    def clear_all(self) -> int:
+        """Cancel active work and remove all task history from the task list."""
+        tasks = self.store.all()
+        for task in tasks:
+            tid = task["id"]
+            if task.get("status") in ACTIVE:
+                self.store.update(tid, clear_requested=True)
+                current = self.store.get(tid)
+                if current and current.get("status") in ACTIVE:
+                    self.cancel(tid)
+                else:
+                    self.store.delete(tid)
+            else:
+                self.store.delete(tid)
+        return len(tasks)
 
     def cancel(self, tid: str, finish: bool = False) -> bool:
         t = self.store.get(tid)
@@ -549,6 +569,9 @@ class TaskEngine:
         self.store.mutate(tid, lambda x: x.update(status=status, finished=now, wrap_up=False, **fields))
         self._event(tid, "state", status + (f": {fields['error']}" if fields.get("error") else ""))
         self._notify(status, tid, fields.get("result") or fields.get("error") or "")
+        task = self.store.get(tid)
+        if task and task.get("clear_requested"):
+            self.store.delete(tid)
 
     def _copy_inputs(self, tid: str, files) -> list[str]:
         import shutil

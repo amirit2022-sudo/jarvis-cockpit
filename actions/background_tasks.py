@@ -9,6 +9,7 @@ say in the user's language.
 from __future__ import annotations
 
 import time
+import re
 from datetime import datetime, timedelta
 
 
@@ -39,6 +40,25 @@ def _row(t: dict) -> str:
     return f"{t['id']} [{t['status']}] {t['agent']} · {t['title']} · {_minutes(t)}"
 
 
+def _is_direct_writing(task: str) -> bool:
+    """Keep ordinary ready-to-write requests in the live conversation."""
+    text = str(task or "").strip().lower()
+    if not text:
+        return False
+    if re.search(r"\b(deep research|research report|multi[- ]source|compare sources|"
+                 r"background research|in[- ]depth research)\b", text):
+        return False
+    asks_to_write = re.search(r"\b(write|draft|compose|likh(?:o|na)?)\b|लिख", text)
+    writing_output = re.search(
+        r"\b(paragraph|essay|email|e-mail|message|letter|story|poem|speech|"
+        r"caption|bio|biography|summary|script|article|text|code|snippet|function|class|program|"
+        r"algorithm|question|questions|worksheet|quiz|"
+        r"this|that|something|anything)\b|"
+        r"अनुच्छेद|निबंध|ईमेल|कहानी|कविता", text
+    )
+    return bool(asks_to_write and writing_output)
+
+
 def background_tasks(parameters: dict, player=None) -> str:
     from core import outcome
     from core.tasks import ACTIVE
@@ -52,6 +72,10 @@ def background_tasks(parameters: dict, player=None) -> str:
         task = str(a.get("task") or "").strip()
         if not task:
             return outcome.failed("background_tasks", "start needs the whole task, in the user's words")
+        if _is_direct_writing(task):
+            return ("DIRECT_REPLY_REQUIRED: No background task was created. Write the user's "
+                    "requested text now in the live conversation, in the requested length and "
+                    "language. Do not describe this routing or mention an agent.")
         not_before = 0.0
         if a.get("at"):
             try:
@@ -122,8 +146,12 @@ TOOL = {
     "name": "background_tasks",
     "description": (
         "Long work that runs in the background on this computer while the conversation carries on: "
-        "real research, reading and comparing many sources, writing a report, working through a "
-        "list. For a quick answer the user is waiting for, use web_search instead. Not "
+        "substantial multi-source research, reading and comparing many sources, or writing a report. "
+        "Never use this just because the user asks several questions, requests school or homework "
+        "help, gives a worksheet/list to answer, or asks you to write a paragraph, essay, question "
+        "list, worksheet, message, email, story, or other text; draft it directly in the conversation instead of starting "
+        "an agent merely because it is writing. "
+        "For a quick answer the user is waiting for, answer directly instead of using an agent. Not "
         "for something short you can write right now in your reply - a poem, a message, "
         "an email, a short summary: just write it. "
         "start = hand the task to the best matching specialist automatically: use indiana for "

@@ -30,7 +30,7 @@ from PyQt6.QtWidgets import (
     QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
     QMainWindow, QPushButton, QScrollArea, QSizePolicy, QSplitter,
     QGraphicsScene, QGraphicsView, QGraphicsPixmapItem,
-    QStackedWidget, QTextEdit, QVBoxLayout, QWidget, QProgressBar, QSlider,
+    QStackedLayout, QStackedWidget, QTextEdit, QVBoxLayout, QWidget, QProgressBar, QSlider,
 )
 
 from gui.theme import (
@@ -114,6 +114,9 @@ class MainWindow(QMainWindow):
     _screen_select_cancel_sig = pyqtSignal()
     _screen_ask_hotkey_sig = pyqtSignal()
     _content_sig    = pyqtSignal(str, str)   # (title, text) — thread-safe content display
+    _writing_show_sig = pyqtSignal(str, bool)  # prompt, record turn — central writing view
+    _writing_answer_sig = pyqtSignal(str, bool)  # text, complete — central writing view
+    _writing_close_sig = pyqtSignal()
     _codejob_sig    = pyqtSignal(object)     # dev_agent job state — live coding panel
     _reconfig_sig   = pyqtSignal()           # trigger setup overlay from any thread
     _camera_sig     = pyqtSignal(bytes)      # show camera frame preview (small overlay)
@@ -167,6 +170,8 @@ class MainWindow(QMainWindow):
         )
 
         self.on_text_command   = None
+        self.on_writing_command = None
+        self.on_writing_view_closed = None
         self.submit_skill      = None   # callable: (description) -> None
         self.diagnostics_provider = None  # callable: () -> str, set by JarvisLive
         self.on_undo           = None   # callable: () -> None, set by JarvisLive
@@ -212,6 +217,7 @@ class MainWindow(QMainWindow):
         self.hud = HudCanvas(face_path, _display)
         self.hud.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self._content_panel = self._build_content_panel()
+        self._writing_cont = self._build_writing_view()
         self._quiz_panel = self._build_quiz_panel()
 
         # Live camera container — replaces HUD when camera stream is active
@@ -378,11 +384,12 @@ class MainWindow(QMainWindow):
             self._video_sound_out = None
             self._video_sync = None
 
-        # Stack: 0 = animated HUD, 1 = live camera, 2 = video
+        # Stack: 0 = animated HUD, 1 = live camera, 2 = video, 3 = writing view
         self._hud_cam_stack = QStackedWidget()
         self._hud_cam_stack.addWidget(self.hud)
         self._hud_cam_stack.addWidget(_cam_cont)
         self._hud_cam_stack.addWidget(self._video_cont)
+        self._hud_cam_stack.addWidget(self._writing_cont)
 
         self._center_split = QSplitter(Qt.Orientation.Vertical)
         self._center_split.setHandleWidth(10)
@@ -449,6 +456,9 @@ class MainWindow(QMainWindow):
         from memory.config_manager import get_computer_control_enabled
         self._apply_computer_control_mode(get_computer_control_enabled(), reconnect=False)
         self._content_sig.connect(self._show_content)
+        self._writing_show_sig.connect(self._show_writing_view)
+        self._writing_answer_sig.connect(self._update_writing_view)
+        self._writing_close_sig.connect(self._close_writing_view)
         self._codejob_sig.connect(self._show_code_job)
         self._reconfig_sig.connect(self._show_setup)
         self._camera_sig.connect(self._show_camera_frame)
@@ -644,8 +654,6 @@ class MainWindow(QMainWindow):
         self._holomat_apps = [app_name] + recent[:3]
         if self._holomat is not None:
             self._holomat.set_apps(self._holomat_apps)
-        else:
-            self._holomat_sig.emit("open")
 
     def _set_holomat(self, action: str) -> None:
         if action == "close":
@@ -1614,6 +1622,15 @@ class MainWindow(QMainWindow):
         self._panel_switch.setStyleSheet(btn_css("dim", align="center"))
         self._panel_switch.clicked.connect(self._flip_tasks_panel)
         self._tasks_panel.add_header_widget(self._panel_switch)
+        self._clear_tasks_btn = QPushButton("CLEAR ALL")
+        self._clear_tasks_btn.setFixedSize(76, 20)
+        self._clear_tasks_btn.setFont(px_font(9, QFont.Weight.DemiBold))
+        self._clear_tasks_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._clear_tasks_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._clear_tasks_btn.setToolTip("Cancel active tasks and clear all task history")
+        self._clear_tasks_btn.setStyleSheet(btn_css("dim", align="center"))
+        self._clear_tasks_btn.clicked.connect(self._clear_all_tasks)
+        self._tasks_panel.add_header_widget(self._clear_tasks_btn)
         lay.addWidget(self._tasks_panel, stretch=1)
         self._tasks_tmr = QTimer(self)
         self._tasks_tmr.timeout.connect(self._refresh_tasks)
@@ -1626,6 +1643,19 @@ class MainWindow(QMainWindow):
         self._tasks_stack.setCurrentIndex(1 if to_routines else 0)
         self._tasks_panel.set_title("ROUTINES" if to_routines else "TASKS")
         self._panel_switch.setText("TASKS" if to_routines else "ROUTINES")
+        self._clear_tasks_btn.setVisible(not to_routines)
+        self._refresh_tasks()
+
+    def _clear_all_tasks(self) -> None:
+        try:
+            from core.tasks import desktop
+            eng = desktop.engine()
+            count = eng.clear_all() if eng else 0
+        except Exception as exc:
+            self._log.append_log(f"ERR: Could not clear background tasks — {exc}")
+            return
+        self._log.append_log(
+            f"SYS: Cleared {count} background task(s); any active tasks were cancelled.")
         self._refresh_tasks()
 
     def _refresh_routines(self) -> None:
@@ -2191,6 +2221,213 @@ class MainWindow(QMainWindow):
         """ + scroll_css())
         w.body.addWidget(self._content_display)
         return w
+
+    def _build_writing_view(self) -> QWidget:
+        """Large branded writing surface that takes the reactor's centre slot."""
+        view = QWidget()
+        view.setObjectName("WritingView")
+        view.setStyleSheet("QWidget#WritingView { background: #030912; }")
+        layout = QVBoxLayout(view)
+        layout.setContentsMargins(28, 22, 28, 24)
+        layout.setSpacing(14)
+
+        header = QHBoxLayout()
+        title = QLabel("WRITING LOG")
+        title.setFont(hud_font(11, QFont.Weight.Bold))
+        title.setStyleSheet("color: #56D5FF; background: transparent;")
+        header.addWidget(title)
+        header.addStretch()
+        close = QPushButton("✕  CLOSE")
+        close.setFont(hud_font(9, QFont.Weight.Bold))
+        close.setCursor(Qt.CursorShape.PointingHandCursor)
+        close.setStyleSheet("""
+            QPushButton { color:#A9DDF0; background:#071827; border:1px solid #176486;
+                          border-radius:5px; padding:7px 12px; }
+            QPushButton:hover { color:#FFFFFF; background:#0C2940; border-color:#28C7FF; }
+        """)
+        close.clicked.connect(self._close_writing_view)
+        header.addWidget(close)
+        copy = QPushButton("COPY LATEST")
+        copy.setFont(hud_font(8, QFont.Weight.Bold))
+        copy.setCursor(Qt.CursorShape.PointingHandCursor)
+        copy.setStyleSheet("""
+            QPushButton { color:#59D8FF; background:#071827; border:1px solid #176486;
+                          border-radius:5px; padding:7px 11px; }
+            QPushButton:hover { color:#FFFFFF; background:#0C2940; border-color:#28C7FF; }
+        """)
+        copy.clicked.connect(self._copy_latest_writing_answer)
+        header.insertWidget(header.count() - 1, copy)
+        layout.addLayout(header)
+
+        answer_surface = QWidget()
+        answer_surface.setStyleSheet("background:#030912;")
+        answer_layers = QStackedLayout(answer_surface)
+        answer_layers.setContentsMargins(0, 0, 0, 0)
+        answer_layers.setStackingMode(QStackedLayout.StackingMode.StackAll)
+        self._writing_answer = QTextEdit()
+        self._writing_answer.setReadOnly(True)
+        self._writing_answer.setFrameShape(QFrame.Shape.NoFrame)
+        self._writing_answer.setFont(px_font(17, QFont.Weight.DemiBold))
+        self._writing_answer.setStyleSheet("""
+            QTextEdit { color:#F4F8FF; background:transparent; border:none;
+                        selection-background-color:#075A89; }
+        """ + scroll_css())
+        answer_layers.addWidget(self._writing_answer)
+        watermark = QLabel("◈  RYZEN AI  ◈")
+        watermark.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        watermark.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        watermark.setFont(px_font(46, QFont.Weight.Bold, spacing=3.0))
+        watermark.setStyleSheet("color:rgba(31,174,226,30); background:transparent;")
+        answer_layers.addWidget(watermark)
+        layout.addWidget(answer_surface, stretch=1)
+        self._writing_history: list[dict[str, str]] = []
+        self._writing_current_index: int | None = None
+
+        self._writing_status = QLabel("READY")
+        self._writing_status.setFont(hud_font(8, QFont.Weight.Bold))
+        self._writing_status.setStyleSheet("color:#61D7FF; background:transparent;")
+        layout.addWidget(self._writing_status)
+
+        input_row = QHBoxLayout()
+        input_row.setSpacing(10)
+        self._writing_input = QLineEdit()
+        self._writing_input.setFont(px_font(14))
+        self._writing_input.setPlaceholderText("Ask Ryzen…  Press Enter to send")
+        self._writing_input.setStyleSheet("""
+            QLineEdit { color:#EAF8FF; background:#061726; border:1px solid #176486;
+                        border-radius:9px; padding:11px 13px; selection-background-color:#075A89; }
+            QLineEdit:focus { border:2px solid #28C7FF; background:#071D30; }
+        """)
+        self._writing_input.returnPressed.connect(self._submit_writing_question)
+        input_row.addWidget(self._writing_input, stretch=1)
+        send = QPushButton("SEND  ➤")
+        send.setFont(hud_font(9, QFont.Weight.Bold))
+        send.setCursor(Qt.CursorShape.PointingHandCursor)
+        send.setStyleSheet("""
+            QPushButton { color:#00111A; background:#39C9F3; border:1px solid #79E3FF;
+                          border-radius:8px; padding:10px 16px; }
+            QPushButton:hover { background:#7AE3FF; }
+        """)
+        send.clicked.connect(self._submit_writing_question)
+        input_row.addWidget(send)
+        layout.addLayout(input_row)
+        return view
+
+    def _show_writing_view(self, prompt: str, record: bool = True) -> None:
+        if record and str(prompt or "").strip():
+            self._writing_history.append({"question": str(prompt).strip(), "answer": ""})
+            if len(self._writing_history) > 100:
+                self._writing_history.pop(0)
+            self._writing_current_index = len(self._writing_history) - 1
+        self._render_writing_history(scroll_to_end=True)
+        self._writing_status.setText("ANALYZING…" if record else "CHAT HISTORY")
+        self._writing_input.clear()
+        self._hud_cam_stack.setCurrentWidget(self._writing_cont)
+
+    def _render_writing_history(self, scroll_to_end: bool = False) -> None:
+        from html import escape
+        import re
+
+        def format_answer(text: str) -> str:
+            parts = []
+            cursor = 0
+            pattern = re.compile(r"```([\w.+#-]*)\s*\n(.*?)```", re.DOTALL)
+            for match in pattern.finditer(text):
+                prose = escape(text[cursor:match.start()]).replace("\n", "<br>")
+                if prose:
+                    parts.append(prose)
+                code = escape(match.group(2))
+                language = escape(match.group(1).upper() or "CODE")
+                parts.append(
+                    "<div style='margin:8px 0; padding:10px 13px; background:#071827; "
+                    "border:1px solid #176486; border-radius:7px;'>"
+                    f"<div style='font-size:10px; font-weight:700; color:#59D8FF; "
+                    f"letter-spacing:1px; margin-bottom:6px;'>{language}</div>"
+                    f"<pre style='margin:0; white-space:pre-wrap; color:#A9E8FF; "
+                    f"font-family:Consolas,monospace; font-size:14px;'>{code}</pre></div>"
+                )
+                cursor = match.end()
+            tail = escape(text[cursor:]).replace("\n", "<br>")
+            if tail:
+                parts.append(tail)
+            return "".join(parts)
+
+        bar = self._writing_answer.verticalScrollBar()
+        was_at_bottom = bar.value() >= bar.maximum() - 4
+        old_value = bar.value()
+        blocks = []
+        for item in self._writing_history:
+            question = escape(item.get("question", "")).replace("\n", "<br>")
+            answer = format_answer(item.get("answer", ""))
+            blocks.append(
+                "<div style='margin:8px 2px 14px 2px; padding:13px 16px; "
+                "background:#071D30; border:1px solid #087EAE; border-radius:10px;'>"
+                "<div style='font-size:11px; font-weight:700; font-family:sans-serif; color:#59D8FF; "
+                "letter-spacing:1.2px; margin-bottom:7px;'>YOU  ·  QUESTION</div>"
+                f"<div style='font-size:16px; font-weight:600; font-family:sans-serif; color:#48C8FF;'>"
+                f"{question}</div></div>"
+            )
+            if answer:
+                blocks.append(
+                    "<div style='margin:0 5px 24px 5px; color:#F4F8FF; "
+                    "font-size:17px; font-weight:600; font-family:sans-serif; line-height:1.55;'>"
+                    "<div style='font-size:11px; font-weight:700; font-family:sans-serif; color:#8BDFFF; "
+                    "letter-spacing:1.2px; margin-bottom:7px;'>RYZEN  ·  RESPONSE</div>"
+                    f"{answer}</div>"
+                )
+            elif item is self._writing_history[-1]:
+                blocks.append(
+                    "<div style='margin:0 5px 24px 5px; color:#61D7FF; "
+                    "font-size:12px; font-weight:700; font-family:sans-serif; letter-spacing:1px;'>"
+                    "ANALYZING…</div>"
+                )
+        self._writing_answer.setHtml("".join(blocks))
+        if scroll_to_end or was_at_bottom:
+            bar.setValue(bar.maximum())
+        else:
+            bar.setValue(min(old_value, bar.maximum()))
+
+    def _update_writing_view(self, answer: str, complete: bool = False) -> None:
+        index = self._writing_current_index
+        if (index is None or index < 0 or index >= len(self._writing_history)
+                or self._hud_cam_stack.currentWidget() is not self._writing_cont):
+            return
+        self._writing_history[index]["answer"] = str(answer or "")
+        self._render_writing_history()
+        self._writing_status.setText("COMPLETE" if complete else "WRITING…")
+
+    def _copy_latest_writing_answer(self) -> None:
+        index = self._writing_current_index
+        if index is None or index >= len(self._writing_history):
+            self._writing_status.setText("NO RESPONSE TO COPY")
+            return
+        answer = self._writing_history[index].get("answer", "")
+        if not answer:
+            self._writing_status.setText("RESPONSE IS STILL BEING WRITTEN")
+            return
+        QApplication.clipboard().setText(answer)
+        self._writing_status.setText("COPIED TO CLIPBOARD")
+
+    def _submit_writing_question(self) -> None:
+        question = self._writing_input.text().strip()
+        if not question:
+            return
+        self._writing_input.clear()
+        self._show_writing_view(question, record=True)
+        self._log.append_log(f"You: {question}")
+        callback = self.on_writing_command or self.on_text_command
+        if not callable(callback):
+            self._writing_status.setText("RYZEN IS NOT CONNECTED")
+            return
+        threading.Thread(target=callback, args=(question,), daemon=True,
+                         name="writing-question").start()
+
+    def _close_writing_view(self) -> None:
+        if self._hud_cam_stack.currentWidget() is self._writing_cont:
+            self._hud_cam_stack.setCurrentWidget(self.hud)
+            callback = self.on_writing_view_closed
+            if callable(callback):
+                callback()
 
     def _reveal_below_hud(self, panel: QWidget, want: int) -> None:
         """Show a panel under the HUD at a usable height.

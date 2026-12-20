@@ -132,6 +132,22 @@ class JarvisUI:
         self._win.on_text_command = cb
 
     @property
+    def on_writing_command(self):
+        return self._win.on_writing_command
+
+    @on_writing_command.setter
+    def on_writing_command(self, cb):
+        self._win.on_writing_command = cb
+
+    @property
+    def on_writing_view_closed(self):
+        return self._win.on_writing_view_closed
+
+    @on_writing_view_closed.setter
+    def on_writing_view_closed(self, cb):
+        self._win.on_writing_view_closed = cb
+
+    @property
     def on_remote_clicked(self):
         return self._win.on_remote_clicked
 
@@ -331,6 +347,18 @@ class JarvisUI:
     def show_content(self, title: str, text: str):
         """Thread-safe: display content in the panel below the HUD."""
         self._win._content_sig.emit(title[:48], text[:4000])
+
+    def show_writing_log(self, prompt: str, record: bool = True) -> None:
+        """Show the large central writing view for this conversation turn."""
+        self._win._writing_show_sig.emit(str(prompt or "")[:4000], bool(record))
+
+    def update_writing_log(self, answer: str, complete: bool = False) -> None:
+        """Update the central writing view as a response is generated."""
+        self._win._writing_answer_sig.emit(str(answer or "")[:20000], bool(complete))
+
+    def close_writing_log(self) -> None:
+        """Return the centre of the HUD to the reactor/face view."""
+        self._win._writing_close_sig.emit()
 
     def show_code_job(self, job: dict) -> None:
         """Thread-safe: draw the coding agent's live progress in the panel."""
