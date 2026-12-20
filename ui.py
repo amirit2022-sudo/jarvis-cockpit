@@ -164,6 +164,14 @@ class JarvisUI:
         self._win.on_interrupt = cb
 
     @property
+    def on_text_only_change(self):
+        return self._win.on_text_only_change
+
+    @on_text_only_change.setter
+    def on_text_only_change(self, cb):
+        self._win.on_text_only_change = cb
+
+    @property
     def on_voice_change(self):
         return self._win.on_voice_change
 
@@ -318,6 +326,10 @@ class JarvisUI:
     def set_emotion(self, state: dict):
         self._win._emotion_sig.emit(dict(state))
 
+    def set_serious_mode(self, enabled: bool):
+        """Apply the serious-mode reactor palette and activation scan."""
+        self._win.set_serious_mode(bool(enabled))
+
     def set_screen_watch_status(self, enabled: bool):
         self._win._screen_watch_sig.emit(bool(enabled))
 
@@ -346,7 +358,7 @@ class JarvisUI:
 
     def show_content(self, title: str, text: str):
         """Thread-safe: display content in the panel below the HUD."""
-        self._win._content_sig.emit(title[:48], text[:4000])
+        self._win._content_sig.emit(title[:48], text[:20000])
 
     def show_writing_log(self, prompt: str, record: bool = True) -> None:
         """Show the large central writing view for this conversation turn."""

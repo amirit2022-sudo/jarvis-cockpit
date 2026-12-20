@@ -725,6 +725,7 @@ class JarvisLive:
         self._vision_last_time     = 0.0     # monotonic time of last screen_process call (cooldown guard)
         self._vision_busy          = False   # True while a vision capture/inject cycle is in flight
         self._interrupted          = False   # True while draining audio after user interrupt
+        self._text_only_mode       = False   # set by the QUIT JARVIS output control
         self._barge_in_blocks      = 0       # sustained non-echo mic blocks while speaking
         self._barge_in_pending     = False   # latch until the event loop processes interrupt
         # Which engine is holding the conversation, and what it can do.
@@ -776,6 +777,8 @@ class JarvisLive:
         self.ui.submit_skill      = self._submit_skill_request
         self.ui.on_remote_clicked = self._make_remote_key
         self.ui.on_interrupt      = self.interrupt
+        self.ui.on_text_only_change = lambda enabled: setattr(
+            self, "_text_only_mode", bool(enabled))
         self.ui.on_barge_in_toggle = self._ui_barge_in_toggle
         self.ui.barge_in_get_state = lambda: self._barge_in_enabled
         self.ui.on_voice_change   = self._on_voice_change     # voice picker → rebuild session
@@ -1738,6 +1741,7 @@ class JarvisLive:
             "changing pronunciation or claiming a precise playback rate.\n"
             "[KNOW YOUR DESKTOP APP]\n"
             "Give grounded directions about your own interface: SETUP contains "
+            "HOW TO USE (opens the in-app guide), "
             "audio-device selection, microphone TEST, response pause, interruption "
             "sensitivity, speaking pace, memory, conversation "
             "memory, personality, plugins, and engine/provider settings. CONTROLS "
@@ -2440,9 +2444,10 @@ class JarvisLive:
                             # Split into ~50 ms chunks so interrupt() stops audio within 50 ms
                             # (24000 Hz × 2 bytes/sample × 0.05 s = 2400 bytes per slice)
                             _audio_data = response.data
-                            _SLICE = 2400
-                            for _i in range(0, len(_audio_data), _SLICE):
-                                self.audio_in_queue.put_nowait(_audio_data[_i : _i + _SLICE])
+                            if not self._text_only_mode:
+                                _SLICE = 2400
+                                for _i in range(0, len(_audio_data), _SLICE):
+                                    self.audio_in_queue.put_nowait(_audio_data[_i : _i + _SLICE])
 
                     if response.server_content:
                         sc = response.server_content
@@ -2516,6 +2521,15 @@ class JarvisLive:
                             voice_tone = self._voice_tone.consume()
                             if full_in:
                                 logged_in = _redact_face_enrollment_code(full_in)
+                                serious_on = bool(re.search(
+                                    r"\b(?:activate|turn on|enable|start|enter|go into|jarvis)\b"
+                                    r".{0,24}\bserious mode\b|"
+                                    r"\bserious mode\s+(?:on|activate|start|please|now)\b", full_in, re.I))
+                                serious_off = bool(re.search(
+                                    r"\b(?:deactivate|turn off|disable|stop)\s+(?:the\s+)?serious\s+mode\b|"
+                                    r"\bserious mode\s+(?:off|stop)\b", full_in, re.I))
+                                if serious_on or serious_off:
+                                    self.ui.set_serious_mode(serious_on)
                                 self._last_emotion_state = self._emotion_engine.analyze_user(
                                     full_in, voice_tone
                                 )
@@ -2730,7 +2744,8 @@ class JarvisLive:
                     pass
 
                 try:
-                    await asyncio.to_thread(stream.write, bytes(batch))
+                    if not self._text_only_mode:
+                        await asyncio.to_thread(stream.write, bytes(batch))
                 except (RuntimeError, asyncio.CancelledError):
                     break   # executor shutting down — exit cleanly
         except Exception as e:

@@ -107,6 +107,7 @@ class MainWindow(QMainWindow):
     _log_sig        = pyqtSignal(str)
     _state_sig      = pyqtSignal(str)
     _emotion_sig    = pyqtSignal(object)
+    _serious_mode_sig = pyqtSignal(bool)
     _screen_watch_sig = pyqtSignal(bool)
     _computer_control_sig = pyqtSignal(bool)
     _screen_agent_sig = pyqtSignal(bool)
@@ -178,6 +179,7 @@ class MainWindow(QMainWindow):
         self.on_undo           = None   # callable: () -> None, set by JarvisLive
         self.on_remote_clicked = None   # callable: () -> (url, key) | None
         self.on_interrupt      = None   # callable: () -> None — stop RYZEN mid-speech
+        self.on_text_only_change = None # callable: (enabled: bool) -> None
         self.on_barge_in_toggle = None  # callable: (enable: bool) -> str
         self.barge_in_get_state = None  # callable: () -> bool
         self.on_voice_change   = None   # callable: () -> None — rebuild session with new voice
@@ -448,6 +450,7 @@ class MainWindow(QMainWindow):
         self._log_sig.connect(self._log.append_log)
         self._state_sig.connect(self._apply_state)
         self._emotion_sig.connect(self._apply_emotion)
+        self._serious_mode_sig.connect(self._apply_serious_mode)
         self._screen_watch_sig.connect(self._apply_screen_watch_status)
         self._computer_control_sig.connect(self._apply_computer_control_mode)
         self._screen_agent_sig.connect(self._set_screen_agent_active)
@@ -1895,8 +1898,33 @@ class MainWindow(QMainWindow):
         self._interrupt_btn.clicked.connect(self._do_interrupt)
         row.addWidget(self._interrupt_btn, 1)
         cmd.body.addLayout(row)
+        self._quit_jarvis_btn = QPushButton("⏹  QUIT JARVIS")
+        self._quit_jarvis_btn.setFixedHeight(30)
+        self._quit_jarvis_btn.setFont(px_font(10, QFont.Weight.DemiBold, spacing=1.2))
+        self._quit_jarvis_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._quit_jarvis_btn.setToolTip(
+            "Stop speech and switch to text-only replies in the writing and output logs. Click again to restore voice.")
+        self._quit_jarvis_btn.setStyleSheet(btn_css("dim", align="center"))
+        self._quit_jarvis_btn.clicked.connect(self._toggle_text_only)
+        cmd.body.addWidget(self._quit_jarvis_btn)
         lay.addWidget(cmd)
         return w
+
+    def _toggle_text_only(self) -> None:
+        enabled = not bool(getattr(self, "_text_only_mode", False))
+        self._text_only_mode = enabled
+        if callable(self.on_text_only_change):
+            self.on_text_only_change(enabled)
+        if enabled:
+            if self.on_interrupt:
+                self.on_interrupt()
+            self._quit_jarvis_btn.setText("⏹  QUIT JARVIS: TEXT ONLY")
+            self._quit_jarvis_btn.setStyleSheet(btn_css("on", align="center"))
+            self._log.append_log("SYS: Text-only replies enabled. Click QUIT JARVIS again to restore voice.")
+        else:
+            self._quit_jarvis_btn.setText("⏹  QUIT JARVIS")
+            self._quit_jarvis_btn.setStyleSheet(btn_css("dim", align="center"))
+            self._log.append_log("SYS: Voice replies restored.")
 
     def _build_quick_drawer(self) -> QWidget:
         """Floating panel under the gear: the things you set once."""
@@ -1917,6 +1945,7 @@ class MainWindow(QMainWindow):
             lay.addWidget(b)
             return b
 
+        _btn("❔  HOW TO USE", self._open_user_guide, self._BTN_PRI)
         _btn("◉  REMOTE CONTROL", self._open_remote, self._BTN_PRI)
         _btn("◆  HOLO DESK", self.open_holodesk, self._BTN_PRI)
         _btn("⊞  CREATE DESKTOP SHORTCUT", self._create_desktop_shortcut)
@@ -1945,6 +1974,17 @@ class MainWindow(QMainWindow):
 
         w.adjustSize()
         return w
+
+    def _open_user_guide(self) -> None:
+        """Show the maintained, in-app quick guide for using Ryzen."""
+        guide = Path(__file__).resolve().parents[1] / "docs" / "HOW_TO_USE.md"
+        try:
+            text = guide.read_text(encoding="utf-8")
+        except OSError as exc:
+            self._show_content("HOW TO USE RYZEN", f"The guide could not be opened: {exc}")
+            return
+        self._show_content("HOW TO USE RYZEN", text[:20000])
+        self._close_setup()
 
     def _open_diagnostics(self) -> None:
         provider = self.diagnostics_provider
@@ -4075,6 +4115,13 @@ class MainWindow(QMainWindow):
 
     def _apply_emotion(self, state: dict):
         self.hud.set_emotion(state)
+
+    def set_serious_mode(self, enabled: bool) -> None:
+        self._serious_mode_sig.emit(bool(enabled))
+
+    def _apply_serious_mode(self, enabled: bool) -> None:
+        self.hud.set_serious_mode(enabled)
+        self.hud.update()
 
     def _apply_screen_watch_status(self, enabled: bool):
         if not hasattr(self, "_screen_watch_status"):

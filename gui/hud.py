@@ -57,6 +57,8 @@ class HudCanvas(QWidget):
         self.muted    = False
         self.speaking = False
         self.state    = "INITIALISING"
+        self.serious_mode = False
+        self._serious_scan_until = 0.0
         self.emotion  = {"current_emotion": "neutral", "emotion_intensity": 0}
         self._emotion_active_until = 0.0
         self._assistant_name = assistant_name
@@ -157,6 +159,14 @@ class HudCanvas(QWidget):
             if isinstance(intensity, (int, float)) and not isinstance(intensity, bool)
             and intensity > 0 else 0.0
         )
+        self.update()
+
+    def set_serious_mode(self, enabled: bool) -> None:
+        """Switch the reactor to red and sweep a scan line on activation."""
+        enabled = bool(enabled)
+        if enabled and not self.serious_mode:
+            self._serious_scan_until = time.monotonic() + 1.4
+        self.serious_mode = enabled
         self.update()
 
     def push_visemes(self, frames, hop: float, at: float) -> None:
@@ -461,6 +471,8 @@ class HudCanvas(QWidget):
     # for its own sake, which is what made the old glowing orb feel dead.
 
     def _core_colours(self):
+        if self.serious_mode:
+            return QColor("#FF294A"), QColor("#FF7787")
         if self.muted:
             return qcol(C.MUTED_C), qcol(C.MUTED_C)
         if self.speaking:
@@ -558,7 +570,9 @@ class HudCanvas(QWidget):
         t = self._mphase * 2.08
         amp = self._amp_disp
         gk = LOOK.glow
-        if self.muted:
+        if self.serious_mode:
+            main, acc = QColor("#FF294A"), QColor("#FF7787")
+        elif self.muted:
             main = acc = qcol(C.MUTED_C)
         elif self.speaking:
             main, acc = qcol(C.PRI), qcol(C.AMB)
@@ -980,6 +994,15 @@ class HudCanvas(QWidget):
         if not p.isActive():      # device not ready (e.g. 0-size during layout) — skip cleanly
             return
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if self.serious_mode:
+            # Keep the serious-mode visual on the complete centre canvas.
+            scan_left = getattr(self, "_serious_scan_until", 0.0) - time.monotonic()
+            if scan_left > 0:
+                y = self.height() * (1.0 - scan_left / 1.4)
+                p.setPen(QPen(QColor(255, 45, 70, 65), 10))
+                p.drawLine(0, int(y), self.width(), int(y))
+                p.setPen(QPen(QColor(255, 65, 85, 230), 2))
+                p.drawLine(0, int(y), self.width(), int(y))
         from gui.look import LOOK
         W, H, cx, sy, band_t, band_h = self._band()
         hud = LOOK.hud and self._ground(p, W, H)
@@ -1003,6 +1026,8 @@ class HudCanvas(QWidget):
             head_cy = band_t + (band_h - self._avatar.SPAN * r_head) / 2.0 + r_head
             if self.muted:
                 main = acc = qcol(C.MUTED_C)
+            elif self.serious_mode:
+                main, acc = QColor("#FF294A"), QColor("#FF7787")
             else:
                 main = qcol(C.PRI)
                 if self.speaking:
