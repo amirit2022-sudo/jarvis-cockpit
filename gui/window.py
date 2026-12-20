@@ -118,6 +118,7 @@ class MainWindow(QMainWindow):
     _writing_answer_sig = pyqtSignal(str, bool)  # text, complete — central writing view
     _writing_close_sig = pyqtSignal()
     _codejob_sig    = pyqtSignal(object)     # dev_agent job state — live coding panel
+    _toast_sig      = pyqtSignal(str, str)    # transient in-app notification
     _reconfig_sig   = pyqtSignal()           # trigger setup overlay from any thread
     _camera_sig     = pyqtSignal(bytes)      # show camera frame preview (small overlay)
     _cam_stream_sig = pyqtSignal(bool)       # True=start live stream, False=stop
@@ -460,6 +461,7 @@ class MainWindow(QMainWindow):
         self._writing_answer_sig.connect(self._update_writing_view)
         self._writing_close_sig.connect(self._close_writing_view)
         self._codejob_sig.connect(self._show_code_job)
+        self._toast_sig.connect(self._show_toast)
         self._reconfig_sig.connect(self._show_setup)
         self._camera_sig.connect(self._show_camera_frame)
         self._confirm_sig.connect(self._show_confirm_banner)
@@ -2627,6 +2629,50 @@ class MainWindow(QMainWindow):
         self._content_display.setHtml("".join(parts))
         # setHtml jumps to the top; put the reader back where they were.
         bar.setValue(keep)
+        if finished and getattr(self, "_notified_code_job", None) != job.get("started"):
+            self._notified_code_job = job.get("started")
+            title = "CODE TASK COMPLETE" if status == "done" else "CODE TASK FINISHED"
+            detail = (job.get("summary") or status.replace("_", " ")).strip()[:180]
+            self._show_toast(title, detail)
+
+    def notify(self, title: str, message: str = "") -> None:
+        """Thread-safe transient notice for completed work."""
+        self._toast_sig.emit(str(title or "RYZEN").strip()[:60],
+                             str(message or "").strip()[:200])
+
+    def _show_toast(self, title: str, message: str) -> None:
+        """Show a small non-modal notice at the top-right of the app."""
+        old = getattr(self, "_toast_widget", None)
+        if old is not None:
+            old.hide()
+            old.deleteLater()
+        toast = QFrame(self.centralWidget())
+        toast.setObjectName("RyzenToast")
+        toast.setStyleSheet("""
+            QFrame#RyzenToast { background:#071827; border:1px solid #22C8F3;
+                border-left:4px solid #22C8F3; border-radius:9px; }
+            QLabel { color:#E9F8FF; background:transparent; border:none; }
+        """)
+        layout = QVBoxLayout(toast)
+        layout.setContentsMargins(14, 10, 14, 10)
+        layout.setSpacing(3)
+        head = QLabel(str(title or "RYZEN"))
+        head.setFont(hud_font(9, QFont.Weight.Bold))
+        head.setStyleSheet("color:#57D9FF; background:transparent;")
+        layout.addWidget(head)
+        if message:
+            body = QLabel(str(message))
+            body.setWordWrap(True)
+            body.setMaximumWidth(360)
+            body.setFont(px_font(11))
+            layout.addWidget(body)
+        toast.adjustSize()
+        parent = self.centralWidget()
+        toast.move(max(8, parent.width() - toast.width() - 22), 18)
+        toast.show()
+        toast.raise_()
+        self._toast_widget = toast
+        QTimer.singleShot(6000, toast.hide)
         if first:
             self.hud.glance(0.0, -0.85, hold=1.3)
         self._reveal_below_hud(self._content_panel, 260)

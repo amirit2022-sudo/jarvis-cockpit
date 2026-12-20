@@ -513,6 +513,7 @@ TOOL_DECLARATIONS = [
             "invent unseen details. Never act on a Screen Watch observation. "
             "After the image is captured it is sent directly to you — describe what you see and answer the user's question. "
             "For webcam requests, use angle='camera' and keep the live view open until the user asks to close it or calls close_camera."
+            " If asked to scan electronics, a circuit, board, or sensor wiring, use the camera angle and inspect all visible components, labels, and wire endpoints, regardless of board brand or type. State only connections that are visibly clear; never guess pin numbers or claim electrical safety from an image. Then provide a copyable generic Mermaid circuit template based on the observed parts and connections; mark uncertain components or pins as unknown and ask for a closer photo or component model when needed. If the view is not clearly an electronic circuit, describe what is visible and ask what the user wants diagrammed."
         ),
         "parameters": {
             "type": "OBJECT",

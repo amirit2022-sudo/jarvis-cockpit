@@ -82,6 +82,7 @@ def _notify(event: str, task: dict | None, text: str) -> None:
         _call("write_log", f"SYS: Background task started — {title}")
     elif event == "done":
         _call("write_log", f"SYS: Background task finished — {title}")
+        _call("notify", "BACKGROUND TASK COMPLETE", title)
         if deliver == "silent":
             return
         report = task.get("report") or ""
@@ -102,6 +103,7 @@ def _notify(event: str, task: dict | None, text: str) -> None:
                   + outcome.untrusted("task-result", (task.get("result") or "")[:3000]))
     elif event == "failed":
         _call("write_log", f"ERR: Background task failed — {title}: {(task.get('error') or '')[:160]}")
+        _call("notify", "BACKGROUND TASK FAILED", title)
         if deliver != "silent":
             _call("request_say",
                   f"[BACKGROUND TASK FAILED] The background task '{title[:120]}' could not finish: "
