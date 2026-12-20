@@ -70,6 +70,11 @@ what it does now:
 * **"Set a picture of mountains as my wallpaper"** finds one by image search and
   sets it, through the same checked download as a wallpaper URL (http(s), 40 MB at
   most, the bytes must really be an image).
+* **"Generate an image of …"** uses Pollinations' no-key cloud endpoint by
+  default and saves the returned image under `Pictures/JARVIS_Generated`. The
+  prompt is sent to Pollinations; its free endpoint may rate-limit requests and
+  returns one image per call at a maximum 768-pixel canvas edge. Gemini/Imagen
+  remains available by asking for that provider and requires a Gemini API key.
 
 ### 🪟 Windows by the app's name
 
