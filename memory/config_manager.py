@@ -179,6 +179,32 @@ def save_wake_word_enabled(enabled: bool) -> None:
     _write_config(data)
 
 
+def get_voice_lock_enabled() -> bool:
+    """Whether local speaker verification (owner-only voice lock) is enabled."""
+    return bool(load_api_keys().get("voice_lock_enabled", False))
+
+
+def save_voice_lock_enabled(enabled: bool) -> None:
+    _save_flag("voice_lock_enabled", enabled)
+
+
+def get_voice_lock_threshold(default: float = 0.72) -> float:
+    """Cosine similarity threshold for local speaker verification."""
+    try:
+        val = float(load_api_keys().get("voice_lock_threshold", default))
+        return max(0.35, min(0.95, val))
+    except (TypeError, ValueError):
+        return float(default)
+
+
+@_locked
+def save_voice_lock_threshold(threshold: float) -> None:
+    ensure_config_dir()
+    data = _read_for_write()
+    data["voice_lock_threshold"] = round(max(0.35, min(0.95, float(threshold))), 3)
+    _write_config(data)
+
+
 def get_double_clap_enabled() -> bool:
     """Whether the local double-clap wake listener is enabled."""
     return bool(load_api_keys().get("double_clap_enabled", False))

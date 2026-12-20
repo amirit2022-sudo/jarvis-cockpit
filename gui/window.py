@@ -105,6 +105,7 @@ from gui.widgets import (AppTiles, ArcLogo, CommandFrame, DataRow, HeaderBar,
 
 class MainWindow(QMainWindow):
     _log_sig        = pyqtSignal(str)
+    _voice_enroll_done_sig = pyqtSignal(bool, str)
     _state_sig      = pyqtSignal(str)
     _emotion_sig    = pyqtSignal(object)
     _serious_mode_sig = pyqtSignal(bool)
@@ -192,10 +193,13 @@ class MainWindow(QMainWindow):
         self.on_wake_toggle    = None   # callable: (enable: bool) -> str, set by JarvisLive
         self.on_wake_manual    = None   # callable: () -> None — manual sleep/wake
         self.on_clap_toggle    = None   # callable: (enable: bool) -> str, set by JarvisLive
+        self.on_voice_lock_toggle = None  # callable: (enable: bool) -> str, set by JarvisLive
+        self.on_voice_enroll   = None   # callable: (done_cb) -> str, set by JarvisLive
         self.on_push_to_talk   = None   # callable: (enable: bool) -> str scope
         self.ptt_hold          = None   # callable: (held: bool) -> None — windowed chord
         self.wake_get_state    = None   # callable: () -> dict {enabled, awake, ready}
         self.clap_get_state    = None   # callable: () -> bool
+        self.voice_lock_get_state = None  # callable: () -> dict {enabled, enrolled}
         self._muted            = False
         self._current_file: str | None = None
         self._remote_overlay: RemoteKeyOverlay | None = None
@@ -450,6 +454,7 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(1500, self._poll_apps)
 
         self._log_sig.connect(self._log.append_log)
+        self._voice_enroll_done_sig.connect(self._on_voice_enroll_done)
         self._state_sig.connect(self._apply_state)
         self._emotion_sig.connect(self._apply_emotion)
         self._serious_mode_sig.connect(self._apply_serious_mode)
@@ -2031,12 +2036,17 @@ class MainWindow(QMainWindow):
         self._wake_btn.clicked.connect(self._toggle_wake_word)
         self._clap_btn = _row(QPushButton())
         self._clap_btn.clicked.connect(self._toggle_clap)
+        self._voice_lock_btn = _row(QPushButton())
+        self._voice_lock_btn.clicked.connect(self._toggle_voice_lock)
+        self._voice_enroll_btn = _row(QPushButton())
+        self._voice_enroll_btn.clicked.connect(self._enroll_voice)
         self._wake_sleep_btn = _row(QPushButton())
         self._wake_sleep_btn.clicked.connect(self._tap_wake_manual)
         # Neutral until the real state lands from the background warm-up.
         self._wake_btn.setText("🎙  WAKE WORD")
         self._wake_btn.setStyleSheet(self._BTN_DIM)
         self._refresh_clap_btn()
+        self._refresh_voice_lock_btn()
         self._wake_sleep_btn.hide()
 
         self._fullscreen_start_btn = _row(QPushButton())
@@ -3471,6 +3481,104 @@ class MainWindow(QMainWindow):
             message = f"ERR: Double-clap wake could not be changed: {e}"
         self._log_sig.emit(str(message))
         self._refresh_clap_btn()
+
+    def _voice_lock_state(self) -> dict:
+        if self.voice_lock_get_state:
+            try:
+                return dict(self.voice_lock_get_state() or {})
+            except Exception:
+                pass
+        try:
+            from memory.config_manager import get_voice_lock_enabled
+            from core.voice_lock import has_profile
+            return {"enabled": get_voice_lock_enabled(), "enrolled": has_profile()}
+        except Exception:
+            return {"enabled": False, "enrolled": False}
+
+    def _refresh_voice_lock_btn(self) -> None:
+        if not hasattr(self, "_voice_lock_btn"):
+            return
+        state = self._voice_lock_state()
+        enabled = bool(state.get("enabled", False))
+        enrolled = bool(state.get("enrolled", False))
+        self._voice_lock_btn.setText(
+            f"🔐  VOICE LOCK: {'ON' if enabled else 'OFF'}"
+        )
+        self._voice_lock_btn.setStyleSheet(btn_css("on" if enabled else "off"))
+        self._voice_lock_btn.setToolTip(
+            "Only responds to your enrolled voice (local speaker verification)."
+            if enrolled else
+            "Click ENROLL VOICE first to record your voiceprint."
+        )
+        if hasattr(self, "_voice_enroll_btn"):
+            self._voice_enroll_btn.setText(
+                "🎤  RE-ENROLL VOICE" if enrolled else "🎤  ENROLL VOICE"
+            )
+            self._voice_enroll_btn.setStyleSheet(self._BTN_PRI if not enrolled else self._BTN_DIM)
+            self._voice_enroll_btn.setToolTip(
+                "Records 5 seconds of your voice locally so Voice Lock recognizes only you."
+            )
+
+    def _toggle_voice_lock(self) -> None:
+        state = self._voice_lock_state()
+        target = not bool(state.get("enabled", False))
+        if self.on_voice_lock_toggle:
+            try:
+                message = self.on_voice_lock_toggle(target)
+            except Exception as e:
+                message = f"ERR: Voice Lock could not be changed: {e}"
+        else:
+            try:
+                from memory.config_manager import save_voice_lock_enabled
+                from core.voice_lock import has_profile
+                if target and not has_profile():
+                    message = "SYS: Enroll your voice first using ENROLL VOICE, then turn Voice Lock ON."
+                else:
+                    save_voice_lock_enabled(target)
+                    message = f"SYS: Voice Lock {'ON' if target else 'OFF'}."
+            except Exception as e:
+                message = f"ERR: Voice Lock could not be changed: {e}"
+        self._log_sig.emit(str(message))
+        self._refresh_voice_lock_btn()
+
+    def _enroll_voice(self) -> None:
+        if hasattr(self, "_voice_enroll_btn"):
+            self._voice_enroll_btn.setEnabled(False)
+            self._voice_enroll_btn.setText("🎤  RECORDING (5s)...")
+
+        def _finish(ok: bool, msg: str) -> None:
+            self._voice_enroll_done_sig.emit(bool(ok), str(msg))
+
+        if self.on_voice_enroll:
+            try:
+                msg = self.on_voice_enroll(_finish)
+                if msg:
+                    self._log_sig.emit(str(msg))
+                return
+            except Exception as e:
+                self._log_sig.emit(f"ERR: Voice enrollment failed to start: {e}")
+                self._finish_voice_enroll_ui()
+                return
+
+        def _worker() -> None:
+            try:
+                from core.voice_lock import enroll_from_mic
+                ok, msg = enroll_from_mic(duration_s=5.0)
+            except Exception as exc:
+                ok, msg = False, f"Voice enrollment failed: {exc}"
+            _finish(ok, msg)
+
+        self._log_sig.emit("SYS: Speak normally for 5 seconds to enroll your voice...")
+        threading.Thread(target=_worker, name="voice-enroll", daemon=True).start()
+
+    def _on_voice_enroll_done(self, ok: bool, msg: str) -> None:
+        self._log_sig.emit(("SYS: " if ok else "ERR: ") + str(msg))
+        self._finish_voice_enroll_ui()
+
+    def _finish_voice_enroll_ui(self) -> None:
+        if hasattr(self, "_voice_enroll_btn"):
+            self._voice_enroll_btn.setEnabled(True)
+        self._refresh_voice_lock_btn()
 
     def _refresh_fullscreen_start_btn(self) -> None:
         if not hasattr(self, "_fullscreen_start_btn"):

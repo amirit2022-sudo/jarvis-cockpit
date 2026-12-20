@@ -98,8 +98,8 @@ pyperclip = LazyModule("pyperclip")
 # be paying twice.
 # ---------------------------------------------------------------------------
 MOVE_S = 0.16          # pointer movement is a jump; nonzero enables the hover nudge
-HOVER_S = 0.05         # preserve enough time for hover menus to activate reliably
-AFTER_CLICK_S = 0.02
+HOVER_S = 0.015        # crisp settle before click
+AFTER_CLICK_S = 0.008
 DRAG_HOLD_S = 0.12     # held still at the end of a drag before letting go
 AFTER_KEY_S = 0.015
 CHORD_GAP_S = 0.025    # between the keys of a chord, going down and coming up
@@ -453,6 +453,35 @@ def _place(x: int, y: int, duration: float = MOVE_S) -> None:
 # ---------------------------------------------------------------------------
 # Pointer
 # ---------------------------------------------------------------------------
+def _glide_to(x: int, y: int) -> tuple[int, int]:
+    """Skydive-style glide: fast plunge, crisp deceleration flare, exact stop."""
+    from core import screenview
+    screenview.ensure_per_monitor_dpi()
+    x, y = _off_the_stop(int(x), int(y))
+    try:
+        start_x, start_y = pyautogui.position()
+        distance = ((x - int(start_x)) ** 2 + (y - int(start_y)) ** 2) ** 0.5
+    except Exception:
+        distance = 0
+    if distance > 0:
+        # Insanely fast skydive plunge with crisp flare right onto the target.
+        duration = min(0.14, max(0.04, distance / 8500.0))
+        tween = (getattr(pyautogui, "easeOutQuint", None)
+                 or getattr(pyautogui, "easeOutQuart", None)
+                 or getattr(pyautogui, "easeOutCubic", None)
+                 or getattr(pyautogui, "easeOutQuad", None)
+                 or getattr(pyautogui, "easeInOutQuad", None))
+        pyautogui.moveTo(x, y, duration=duration, tween=tween)
+        try:
+            at_x, at_y = pyautogui.position()
+            if int(at_x) != x or int(at_y) != y:
+                pyautogui.moveTo(x, y, duration=0)
+        except Exception:
+            pass
+    _verify_landing(x, y)
+    return x, y
+
+
 def click(target: Target, *, button: str = "left", clicks: int = 1,
           expect_process: str = "", hold: tuple = ()) -> Act:
     """Click a control.
@@ -462,9 +491,14 @@ def click(target: Target, *, button: str = "left", clicks: int = 1,
     point is compared and a mismatch is attached as a warning. It is how "a
     notification slid over the button" stops being invisible.
     """
+    btn = str(button or "left").strip().lower()
+    if btn not in ("left", "right", "middle"):
+        return _fail("click", f"unsupported mouse button: {button!r}")
     action = {1: "click", 2: "double_click", 3: "triple_click"}.get(clicks, "click")
-    if button == "right":
+    if btn == "right":
         action = "right_click"
+    elif btn == "middle":
+        action = "middle_click"
 
     ok, why = available()
     if not ok:
@@ -477,16 +511,10 @@ def click(target: Target, *, button: str = "left", clicks: int = 1,
 
     warnings: list[str] = _aim_warnings(target)
     try:
-        # Use the same glide used by move/hover, then click the verified final
-        # position. The short settle lets hover-sensitive controls finish
-        # reacting before the button press is sent.
-        movement = glide(point)
-        if not movement.ok:
-            return _fail(action, movement.error or "the cursor did not reach the target",
-                         target=point.label, origin=point.origin,
-                         point=(point.x, point.y))
+        # Smoothly glide to the target rather than teleporting, pause briefly,
+        # and verify landing before pressing any button.
+        x, y = _glide_to(point.x, point.y)
         time.sleep(HOVER_S)
-        x, y = _off_the_stop(int(point.x), int(point.y))
         _verify_landing(x, y)
 
         if _lands_on_self(point.x, point.y):
@@ -502,7 +530,7 @@ def click(target: Target, *, button: str = "left", clicks: int = 1,
 
         held = _hold_keys(hold)
         try:
-            pyautogui.click(button=button, clicks=max(1, clicks),
+            pyautogui.click(button=btn, clicks=max(1, clicks),
                             interval=0.06 if clicks > 1 else 0.0)
         finally:
             _release_keys(held)
@@ -732,19 +760,7 @@ def glide(target: Target) -> Act:
         return refusal
     assert point is not None
     try:
-        from core import screenview
-        screenview.ensure_per_monitor_dpi()
-        x, y = _off_the_stop(int(point.x), int(point.y))
-        try:
-            start_x, start_y = pyautogui.position()
-            distance = ((x - int(start_x)) ** 2 + (y - int(start_y)) ** 2) ** 0.5
-        except Exception:
-            distance = 0
-        # Near moves stay snappy; across-screen moves have a visible glide but
-        # remain capped so navigation does not feel sluggish.
-        duration = min(0.48, max(0.12, distance / 3000.0))
-        pyautogui.moveTo(x, y, duration=duration, tween=pyautogui.easeInOutQuad)
-        _verify_landing(x, y)
+        x, y = _glide_to(point.x, point.y)
     except Exception as e:
         if type(e).__name__ == "FailSafeException":
             return _fail("move", FAILSAFE, target=point.label, origin=point.origin,
@@ -773,10 +789,12 @@ def drag(start: Target, end: Target, *, duration: float = 0.45) -> Act:
         # has started cannot be taken back halfway.
         if _lands_on_self(b.x, b.y):
             return _fail("drag", SELF_POINT, target=b.label, origin=b.origin)
-        _place(a.x, a.y)
-        if _lands_on_self(a.x, a.y):
+        ax, ay = _glide_to(a.x, a.y)
+        bx, by = _off_the_stop(int(b.x), int(b.y))
+        if _lands_on_self(ax, ay):
             return _fail("drag", SELF_POINT, target=a.label, origin=a.origin)
         time.sleep(HOVER_S)
+        _verify_landing(ax, ay)
         # Pressed, carried through a few points, held still at the end, then
         # released. pyautogui.dragTo released the moment the cursor arrived,
         # before the program had handled the last move: measured in a text
@@ -785,11 +803,13 @@ def drag(start: Target, end: Target, *, duration: float = 0.45) -> Act:
         try:
             steps = max(4, int(max(0.1, duration) / 0.03))
             for i in range(1, steps + 1):
-                pyautogui.moveTo(a.x + (b.x - a.x) * i / steps, a.y + (b.y - a.y) * i / steps,
-                                 duration=0)
+                sx = round(ax + (bx - ax) * i / steps)
+                sy = round(ay + (by - ay) * i / steps)
+                pyautogui.moveTo(sx, sy, duration=0)
                 time.sleep(max(0.1, duration) / steps)
-            pyautogui.moveTo(b.x, b.y, duration=0)
+            pyautogui.moveTo(bx, by, duration=0)
             time.sleep(DRAG_HOLD_S)
+            _verify_landing(bx, by)
         finally:
             pyautogui.mouseUp(button="left")
     except Exception as e:
@@ -814,12 +834,22 @@ def drag(start: Target, end: Target, *, duration: float = 0.45) -> Act:
 _NOTCH = {"windows": 120, "mac": 3, "linux": 1}
 
 
+_SCROLL_DIRECTIONS = {
+    "up": "up", "u": "up",
+    "down": "down", "d": "down",
+    "left": "left", "l": "left",
+    "right": "right", "r": "right",
+}
+
+
 def _wheel(direction: str, notches: int) -> None:
     """Turn the wheel `notches` times, in any of the four directions."""
-    d = direction.strip().lower()
-    horizontal = d.startswith(("l", "r"))
+    d = _SCROLL_DIRECTIONS.get(str(direction or "").strip().lower(), "")
+    if not d:
+        raise ValueError(f"unsupported scroll direction: {direction!r}")
+    horizontal = d in ("left", "right")
     # Up and right are positive on every platform's scroll API.
-    sign = 1 if d.startswith(("u", "r")) else -1
+    sign = 1 if d in ("up", "right") else -1
     amount = sign * notches * _NOTCH.get(_OS, 1)
     if not horizontal:
         pyautogui.scroll(amount)
@@ -846,6 +876,10 @@ def scroll(direction: str = "down", amount: int = 3, *,
     if not ok:
         return _fail("scroll", why)
 
+    norm_dir = _SCROLL_DIRECTIONS.get(str(direction or "down").strip().lower(), "")
+    if not norm_dir:
+        return _fail("scroll", f"unsupported scroll direction: {direction!r}; use up, down, left, or right")
+
     label, origin = "", ""
     if target is not None:
         point, refusal = _resolve(target, "scroll")
@@ -862,13 +896,13 @@ def scroll(direction: str = "down", amount: int = 3, *,
 
     clicks = max(1, min(20, int(amount or 3)))
     try:
-        _wheel(str(direction or "down"), clicks)
+        _wheel(norm_dir, clicks)
         time.sleep(AFTER_KEY_S)
     except Exception as e:
         return _fail("scroll", f"the scroll could not be delivered: {e}")
 
     return Act(ok=True, action="scroll", target=label, origin=origin,
-               detail=f"{direction} x{clicks}")
+               detail=f"{norm_dir} x{clicks}")
 
 
 # ---------------------------------------------------------------------------

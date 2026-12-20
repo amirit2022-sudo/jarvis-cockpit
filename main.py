@@ -80,6 +80,7 @@ from memory.config_manager     import (
     get_push_to_talk_enabled, get_thinking_enabled, get_turn_tuning, get_voice,
     get_wake_word_enabled, save_wake_word_enabled,    get_input_device, get_output_device,
     get_double_clap_enabled, save_double_clap_enabled, get_screen_watch_enabled,
+    get_voice_lock_enabled, save_voice_lock_enabled, get_voice_lock_threshold,
     save_turn_tuning,
 )
 from core                     import gemini as _gemini
@@ -909,6 +910,12 @@ class JarvisLive:
         self._wake_on_connect = "--wake-by-clap" in sys.argv
         self._clap_enabled = get_double_clap_enabled()
         self._clap_detector = DoubleClapDetector(self._on_double_clap)
+        from core.voice_lock import VoiceGate
+        self._voice_gate = VoiceGate(
+            enabled=get_voice_lock_enabled(),
+            threshold=get_voice_lock_threshold(),
+            sample_rate=SEND_SAMPLE_RATE,
+        )
 
         # Restore the saved push-to-talk preference. Doing it here rather than
         # in __init__ means the hotkey thread only exists once there is a
@@ -926,6 +933,47 @@ class JarvisLive:
         self.ui.on_wake_install  = self._ui_wake_install  # () -> (ok, msg)
         self.ui.clap_get_state   = get_double_clap_enabled
         self.ui.on_clap_toggle   = self._ui_clap_toggle
+        self.ui.voice_lock_get_state = self._ui_voice_lock_state
+        self.ui.on_voice_lock_toggle = self._ui_voice_lock_toggle
+        self.ui.on_voice_enroll  = self._ui_voice_enroll
+
+    def _ui_voice_lock_state(self) -> dict:
+        return {
+            "enabled": bool(self._voice_gate.enabled),
+            "enrolled": bool(self._voice_gate.has_profile),
+        }
+
+    def _ui_voice_lock_toggle(self, enable: bool) -> str:
+        enable = bool(enable)
+        if enable and not self._voice_gate.has_profile:
+            return "SYS: Enroll your voice first using ENROLL VOICE, then turn Voice Lock ON."
+        save_voice_lock_enabled(enable)
+        self._voice_gate.set_enabled(enable)
+        if enable:
+            return "SYS: Voice Lock ON — listening only to your enrolled voice."
+        return "SYS: Voice Lock OFF — listening normally."
+
+    def _ui_voice_enroll(self, done_cb) -> str:
+        def _worker():
+            try:
+                from core.voice_lock import enroll_from_mic
+                dev = audio_devices.resolve(get_input_device(), "input")
+                ok, msg = enroll_from_mic(
+                    duration_s=5.0,
+                    sample_rate=SEND_SAMPLE_RATE,
+                    device=dev,
+                )
+                if ok:
+                    self._voice_gate.reload_profile()
+            except Exception as exc:
+                ok, msg = False, f"Voice enrollment failed: {exc}"
+            try:
+                done_cb(ok, msg)
+            except Exception:
+                pass
+
+        threading.Thread(target=_worker, name="voice-enroll", daemon=True).start()
+        return "SYS: Speak normally for 5 seconds to enroll your voice..."
 
     # ── Wake word: state machine ─────────────────────────────────────────────
 
@@ -2309,12 +2357,18 @@ class JarvisLive:
                 return
             
             if not self.ui.muted and not self._phone_active:
+                if self._voice_gate.enabled:
+                    chunks = self._voice_gate.filter_chunk(indata, SEND_SAMPLE_RATE)
+                    if not chunks:
+                        return
+                else:
+                    chunks = [indata.tobytes()]
                 self._voice_tone.observe(indata)
-                data = indata.tobytes()
-                loop.call_soon_threadsafe(
-                    self.out_queue.put_nowait,
-                    {"data": data, "mime_type": "audio/pcm"}
-                )
+                for chunk in chunks:
+                    loop.call_soon_threadsafe(
+                        self.out_queue.put_nowait,
+                        {"data": chunk, "mime_type": "audio/pcm"}
+                    )
                 # Feed the live mic level to the HUD so the waveform reacts to
                 # the user's actual voice while listening. Purely cosmetic — any
                 # failure here must never disturb the mic.

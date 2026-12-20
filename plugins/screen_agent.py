@@ -282,7 +282,7 @@ def _watch_for_user_mouse(screenact, stop: threading.Event) -> None:
                 or time.monotonic() < _AGENT_MOVE_GRACE_UNTIL):
             anchor = current
             continue
-        if abs(current[0] - anchor[0]) + abs(current[1] - anchor[1]) >= 14:
+        if abs(current[0] - anchor[0]) + abs(current[1] - anchor[1]) >= 35:
             _USER_OVERRIDE.set()
             _STOP.set()
             return
@@ -296,7 +296,7 @@ def _dispatch_agent_action(action, view, screenact, monitor, scale):
         return _act(action, view, screenact, monitor, scale)
     finally:
         _AGENT_ACTION_ACTIVE.clear()
-        _AGENT_MOVE_GRACE_UNTIL = time.monotonic() + 0.20
+        _AGENT_MOVE_GRACE_UNTIL = time.monotonic() + 0.35
 
 
 def _register_screen_undo(original_view, screenact) -> None:
@@ -580,7 +580,7 @@ def _run_goal(goal: str, screenview, screenact, app_name: str = "", player=None,
             # Clicks and drags can open menus or dialogs; wait briefly for that
             # transition, then pass its final reading into the next iteration.
             settled_view = screenview.wait_stable(
-                timeout_s=0.7, quiet_s=0.12, stop=_STOP)
+                timeout_s=0.45, quiet_s=0.08, stop=_STOP)
         settled_at = time.monotonic()
 
     return "I reached the screen-action limit before I could verify completion. The task may be partly done; please check the open app."
@@ -677,7 +677,7 @@ Rules:
 - Prefer an element_id from SCREEN DATA for click/type/scroll/drag. The ID is valid only for this observation. To type in a document surface such as Notepad, click its visible page first, observe again, then type only when that document is reported focused. Never type into protected elements. Do not put passwords, payment details, or secret codes into a field.
 - For scrolling, target any visible element inside the pane you mean; accessibility often fails to label scrollable containers even when the OS can scroll them.
 - Use a screenshot coordinate only when no suitable element exists. Provide x/y in screenshot pixels and a short visual target label. Coordinates are converted to logical desktop points by dividing by scale and adding monitor left/top.
-- Actions: click {{"type":"click","element_id":N}}; right-click {{"type":"right_click","element_id":N}}; double-click {{"type":"double_click","element_id":N}}; type {{"type":"type","element_id":N,"text":"...","clear":false}}; press {{"type":"press","keys":"enter or ctrl+l"}}; scroll {{"type":"scroll","direction":"down","amount":3,"element_id":N}} (element_id optional); drag {{"type":"drag","from_id":N,"to_id":M}}; wait {{"type":"wait","seconds":1}}; vision click {{"type":"vision_click","x":100,"y":200,"target":"visible label"}}.
+- Actions: click {{"type":"click","element_id":N}}; right-click {{"type":"right_click","element_id":N}}; double-click {{"type":"double_click","element_id":N}}; hover/glide {{"type":"hover","element_id":N}} (or with screenshot x/y to glide and stop without clicking); type {{"type":"type","element_id":N,"text":"...","clear":false}}; press {{"type":"press","keys":"enter or ctrl+l"}}; scroll {{"type":"scroll","direction":"up|down|left|right","amount":3,"element_id":N}} (element_id optional); drag {{"type":"drag","from_id":N,"to_id":M}}; wait {{"type":"wait","seconds":1}}; vision click {{"type":"vision_click","x":100,"y":200,"button":"left|right|middle","clicks":1,"target":"visible label"}}.
 - Return shape: {{"status":"continue","message":"short reason","action":{{...}}}} or {{"status":"done","message":"visible evidence"}} or {{"status":"ask","message":"what you need from the user"}}.
 """
 
@@ -702,8 +702,11 @@ def _describe_action(action: dict, view) -> str:
         return "drag between two visible controls"
     if kind == "wait":
         return "wait for the screen to settle"
+    if kind in ("hover", "glide"):
+        return f"glide to and hover over {target}"
     if kind == "vision_click":
-        return f"click the visible target {target}"
+        btn = str(action.get("button") or "left").lower()
+        return f"{btn}-click the visible target {target}"
     return f"{kind.replace('_', ' ')} {target}"
 
 
@@ -852,13 +855,31 @@ def _act(action: dict, view, screenact, monitor: dict, scale: float):
             from core.screenact import Act
             return Act(ok=False, action="drag", error="the drag source is not an enabled interactive control")
         return screenact.drag(start, end)
+    if kind in ("hover", "glide"):
+        if element is not None:
+            return screenact.hover(element)
+        if action.get("x") is not None and action.get("y") is not None:
+            try:
+                from core.screenact import Point
+                x = int(monitor.get("left", 0) + float(action.get("x")) / scale)
+                y = int(monitor.get("top", 0) + float(action.get("y")) / scale)
+                label = " ".join(str(action.get("target") or "visual target").split())[:70]
+                return screenact.hover(Point(x, y, origin="vision", label=label))
+            except Exception as exc:
+                from core.screenact import Act
+                return Act(ok=False, action=kind, error=f"invalid screenshot coordinate: {exc}")
+        from core.screenact import Act
+        return Act(ok=False, action=kind, error="hover/glide needs an element_id or x,y coordinates")
     if kind == "vision_click":
         try:
             from core.screenact import Point
             x = int(monitor.get("left", 0) + float(action.get("x")) / scale)
             y = int(monitor.get("top", 0) + float(action.get("y")) / scale)
             label = " ".join(str(action.get("target") or "visual target").split())[:70]
-            return screenact.click(Point(x, y, origin="vision", label=label))
+            btn = str(action.get("button") or "left").strip().lower()
+            clicks = max(1, min(3, int(action.get("clicks") or 1)))
+            return screenact.click(Point(x, y, origin="vision", label=label),
+                                   button=btn, clicks=clicks)
         except Exception as exc:
             from core.screenact import Act
             return Act(ok=False, action="vision_click", error=f"invalid screenshot coordinate: {exc}")
