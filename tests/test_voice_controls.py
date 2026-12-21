@@ -2,9 +2,26 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from main import JarvisLive
+from memory.config_manager import get_turn_tuning
 
 
 class VoiceControlTests(unittest.TestCase):
+    def test_turn_tuning_defaults_to_quicker_speech_detection(self):
+        with patch("memory.config_manager.load_api_keys", return_value={}):
+            tuning = get_turn_tuning()
+
+        self.assertEqual(tuning["silence_ms"], 200)
+        self.assertEqual(tuning["start_sensitivity"], "high")
+
+    def test_turn_tuning_preserves_custom_silence_pause(self):
+        with patch(
+            "memory.config_manager.load_api_keys",
+            return_value={"turn_tuning": {"silence_ms": 700}},
+        ):
+            tuning = get_turn_tuning()
+
+        self.assertEqual(tuning["silence_ms"], 700)
+
     def test_double_clap_wakes_and_opens_remote_control(self):
         live = JarvisLive.__new__(JarvisLive)
         live._awake = False

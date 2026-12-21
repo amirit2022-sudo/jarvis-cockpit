@@ -288,12 +288,12 @@ def _watch_for_user_mouse(screenact, stop: threading.Event) -> None:
             return
 
 
-def _dispatch_agent_action(action, view, screenact, monitor, scale):
+def _dispatch_agent_action(action, view, screenact, monitor, scale, player=None):
     """Mark synthetic cursor movement so it is not mistaken for user takeover."""
     global _AGENT_MOVE_GRACE_UNTIL
     _AGENT_ACTION_ACTIVE.set()
     try:
-        return _act(action, view, screenact, monitor, scale)
+        return _act(action, view, screenact, monitor, scale, player=player)
     finally:
         _AGENT_ACTION_ACTIVE.clear()
         _AGENT_MOVE_GRACE_UNTIL = time.monotonic() + 0.35
@@ -541,7 +541,9 @@ def _run_goal(goal: str, screenview, screenact, app_name: str = "", player=None,
             if not approved:
                 return outcome
         else:
-            outcome = _dispatch_agent_action(action, view, screenact, monitor, scale)
+            outcome = _dispatch_agent_action(
+                action, view, screenact, monitor, scale, player=player,
+            )
         if outcome.ok and str(action.get("type") or "").lower() == "type":
             _register_screen_undo(view, screenact)
         history.append({"step": step + 1, "action": action.get("type"),
@@ -757,7 +759,9 @@ def _confirm_destructive_action(action, view, screenact, monitor, scale, player=
 
     def perform():
         try:
-            state["result"] = _dispatch_agent_action(action, view, screenact, monitor, scale)
+            state["result"] = _dispatch_agent_action(
+                action, view, screenact, monitor, scale, player=player,
+            )
             state["approved"] = True
         finally:
             completed.set()
@@ -798,7 +802,7 @@ def _confirm_destructive_action(action, view, screenact, monitor, scale, player=
     return True, result
 
 
-def _act(action: dict, view, screenact, monitor: dict, scale: float):
+def _act(action: dict, view, screenact, monitor: dict, scale: float, player=None):
     kind = str(action.get("type") or "").lower()
     if kind == "wait":
         from core.screenact import Act
@@ -818,8 +822,13 @@ def _act(action: dict, view, screenact, monitor: dict, scale: float):
         if not element.interactable:
             from core.screenact import Act
             return Act(ok=False, action="click", error="the screen reader did not identify that as an enabled interactive control")
-        return screenact.click(element, button="right" if kind == "right_click" else "left",
-                               clicks=2 if kind == "double_click" else 1)
+        on_click = getattr(player, "cursor_clicked", None)
+        return screenact.click(
+            element,
+            button="right" if kind == "right_click" else "left",
+            clicks=2 if kind == "double_click" else 1,
+            on_click=on_click if callable(on_click) else None,
+        )
     if kind == "type":
         editable_field = element.role in {"edit", "combobox"}
         focused_document = element.role == "text" and element.focused
@@ -878,8 +887,12 @@ def _act(action: dict, view, screenact, monitor: dict, scale: float):
             label = " ".join(str(action.get("target") or "visual target").split())[:70]
             btn = str(action.get("button") or "left").strip().lower()
             clicks = max(1, min(3, int(action.get("clicks") or 1)))
-            return screenact.click(Point(x, y, origin="vision", label=label),
-                                   button=btn, clicks=clicks)
+            on_click = getattr(player, "cursor_clicked", None)
+            return screenact.click(
+                Point(x, y, origin="vision", label=label),
+                button=btn, clicks=clicks,
+                on_click=on_click if callable(on_click) else None,
+            )
         except Exception as exc:
             from core.screenact import Act
             return Act(ok=False, action="vision_click", error=f"invalid screenshot coordinate: {exc}")

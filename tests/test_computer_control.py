@@ -13,10 +13,16 @@ class ComputerControlTests(unittest.TestCase):
 
         properties = computer_control.TOOL["parameters"]["properties"]
         actions = properties["action"]["description"]
-        for expected in ("screen_click", "drag", "left_click", "right_click", "double_click", "glide", "hover", "scroll"):
+        expected_actions = (
+            "screen_click", "drag", "left_click", "right_click", "double_click",
+            "glide", "hover", "scroll", "stop_glide",
+        )
+        for expected in expected_actions:
             self.assertIn(expected, actions)
         self.assertTrue({"x1", "y1", "x2", "y2", "button", "clicks"}.issubset(properties))
         self.assertIn("clear_first", properties)
+        self.assertIn("duration", properties)
+        self.assertIn("speed", properties)
 
     def test_system_control_routes_app_specific_ui_to_computer_control(self):
         record = _validate(computer_settings, "computer_settings.py")
@@ -26,7 +32,7 @@ class ComputerControlTests(unittest.TestCase):
     def test_scroll_routes_through_screenact_with_optional_target(self):
         with patch.object(computer_control, "_require_pyautogui"), \
                 patch("core.screenact.scroll", return_value=Act(ok=True, action="scroll", detail="right x4")) as mock_scroll:
-            result = computer_control._scroll("right", 4, x=500, y=300)
+            result = computer_control._scroll("right", 4, x=500, y=300, duration=0.4)
 
         self.assertIn("right x4", result)
         mock_scroll.assert_called_once()
@@ -34,6 +40,7 @@ class ComputerControlTests(unittest.TestCase):
         self.assertEqual(args[0], "right")
         self.assertEqual(kwargs["amount"], 4)
         self.assertEqual((kwargs["target"].x, kwargs["target"].y), (500, 300))
+        self.assertEqual(kwargs["duration"], 0.4)
 
     def test_scroll_rejects_partial_target_coordinates(self):
         with patch.object(computer_control, "_require_pyautogui"):
@@ -44,6 +51,34 @@ class ComputerControlTests(unittest.TestCase):
         with patch.object(computer_control, "_require_pyautogui"):
             result = computer_control._move(None, 200)
         self.assertIn("both x and y", result)
+
+    def test_move_forwards_speed_profile_to_screenact(self):
+        with patch.object(computer_control, "_require_pyautogui"), \
+                patch("core.screenact.glide",
+                      return_value=Act(ok=True, action="move")) as mock_glide:
+            result = computer_control._move(10, 20, duration=0.5, speed="smooth")
+
+        self.assertIn("move", result)
+        self.assertEqual(mock_glide.call_args.kwargs["speed"], "smooth")
+        self.assertEqual(mock_glide.call_args.kwargs["duration"], 0.5)
+
+    def test_click_forwards_click_ripple_to_player(self):
+        class Player:
+            def __init__(self):
+                self.buttons = []
+
+            def cursor_clicked(self, button):
+                self.buttons.append(button)
+
+        player = Player()
+        with patch.object(computer_control, "_require_pyautogui"), \
+                patch("core.screenact.click",
+                      return_value=Act(ok=True, action="click")) as mock_click:
+            result = computer_control._click(100, 200, player=player)
+
+        self.assertIn("click", result)
+        mock_click.call_args.kwargs["on_click"]("left")
+        self.assertEqual(player.buttons, ["left"])
 
     def test_drag_routes_through_screenact_and_checks_coordinates(self):
         with patch.object(computer_control, "_require_pyautogui"):

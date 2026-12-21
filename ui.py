@@ -341,6 +341,10 @@ class JarvisUI:
         """Show or hide JARVIS's click-through cursor pip on the Qt thread."""
         self._win._screen_agent_sig.emit(bool(enabled))
 
+    def cursor_clicked(self, button: str) -> None:
+        """Thread-safe click ripple for desktop actions."""
+        self._win._cursor_click_sig.emit(str(button or "left")[:12])
+
     def request_screen_selection(self, callback) -> None:
         """Ask the user to lasso a screen area; callback receives points or None."""
         self._win._screen_select_sig.emit(callback)

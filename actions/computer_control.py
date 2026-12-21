@@ -213,7 +213,8 @@ def _smart_type(text: str, clear_first: bool = True) -> str:
                          clear_first=bool(clear_first)))
 
 
-def _click(x=None, y=None, button: str = "left", clicks: int = 1) -> str:
+def _click(x=None, y=None, button: str = "left", clicks: int = 1,
+           player=None) -> str:
     _require_pyautogui()
     from core.screenact import Point, click as screen_click
     if x is None and y is None:
@@ -223,9 +224,11 @@ def _click(x=None, y=None, button: str = "left", clicks: int = 1) -> str:
         return "Click needs both x and y coordinates."
     else:
         x, y, origin = int(x), int(y), "vision"
+    on_click = getattr(player, "cursor_clicked", None)
     result = screen_click(Point(int(x), int(y), origin=origin,
                                 label="computer-control target"),
-                          button=button, clicks=clicks)
+                          button=button, clicks=clicks,
+                          on_click=on_click if callable(on_click) else None)
     return str(result)
 
 
@@ -241,7 +244,8 @@ def _press(key: str) -> str:
     return str(press(str(key)))
 
 
-def _scroll(direction: str = "down", amount: int = 3, x=None, y=None) -> str:
+def _scroll(direction: str = "down", amount: int = 3, x=None, y=None,
+            duration=None) -> str:
     _require_pyautogui()
     from core.screenact import Point, scroll as screen_scroll
     target = None
@@ -249,17 +253,19 @@ def _scroll(direction: str = "down", amount: int = 3, x=None, y=None) -> str:
         if x is None or y is None:
             return "Scroll with a position needs both x and y coordinates."
         target = Point(int(x), int(y), origin="vision", label="scroll target")
-    result = screen_scroll(str(direction or "down"), amount=int(amount or 3), target=target)
+    result = screen_scroll(str(direction or "down"), amount=int(amount or 3),
+                          target=target, duration=duration)
     return str(result)
 
 
-def _move(x=None, y=None) -> str:
+def _move(x=None, y=None, duration=None, speed=None) -> str:
     _require_pyautogui()
     if x is None or y is None:
         return "Move/glide needs both x and y coordinates."
     from core.screenact import Point, glide
     result = glide(Point(int(x), int(y), origin="vision",
-                         label="requested pointer position"))
+                         label="requested pointer position"),
+                   duration=duration, speed=speed)
     return str(result)
 
 
@@ -737,6 +743,8 @@ def computer_control(
       action        : (required) one of the actions listed below
       text          : text to type or paste
       x, y          : screen coordinates
+      duration      : optional glide or scroll duration in seconds
+      speed         : optional glide profile: smooth, fast, or super_fast
       button        : 'left' | 'right' (default: left)
       keys          : hotkey string, e.g. 'ctrl+c'
       key           : single key name, e.g. 'enter'
@@ -758,6 +766,7 @@ def computer_control(
       right_click   — right click
       move          — move mouse
       drag          — click-drag between two points
+      stop_glide    — cancel an active cursor glide or smooth scroll
       hotkey        — key combination
       press         — single key
       scroll        — scroll the wheel
@@ -808,15 +817,16 @@ def computer_control(
                 params.get("y"),
                 str(params.get("button") or "left"),
                 max(1, int(params.get("clicks") or 1)),
+                player=player,
             )
 
         if action == "double_click":
             _invalidate_view_cache()
-            return _click(params.get("x"), params.get("y"), "left", 2)
+            return _click(params.get("x"), params.get("y"), "left", 2, player=player)
 
         if action == "right_click":
             _invalidate_view_cache()
-            return _click(params.get("x"), params.get("y"), "right", 1)
+            return _click(params.get("x"), params.get("y"), "right", 1, player=player)
 
         if action in ("move", "glide", "hover"):
             desc = str(params.get("description") or "").strip()
@@ -824,8 +834,15 @@ def computer_control(
                 coords = _screen_find(desc)
                 if not coords:
                     return f"Element not found on screen: '{desc}'"
-                return _move(coords[0], coords[1])
-            return _move(params.get("x"), params.get("y"))
+                return _move(coords[0], coords[1], params.get("duration"),
+                             params.get("speed"))
+            return _move(params.get("x"), params.get("y"), params.get("duration"),
+                         params.get("speed"))
+
+        if action == "stop_glide":
+            from core.screenact import stop_glide
+            return ("Cursor motion stopped." if stop_glide()
+                    else "There is no active cursor motion to stop.")
 
         if action == "drag":
             return _drag(
@@ -853,6 +870,7 @@ def computer_control(
                 amount=int(params.get("amount", 3)),
                 x=sx,
                 y=sy,
+                duration=params.get("duration"),
             )
 
         if action == "copy":
@@ -878,6 +896,7 @@ def computer_control(
                     y=coords[1],
                     button=str(params.get("button") or "left"),
                     clicks=max(1, int(params.get("clicks") or 1)),
+                    player=player,
                 )
             return f"Element not found on screen: '{desc}'"
 
@@ -933,7 +952,9 @@ TOOL = {
         "Use action='screen_click' (with 'description', and optional 'button'/'clicks') "
         "to smoothly glide to a named button or control and click it. "
         "Use action='glide' or 'hover' (with 'description' or 'x'/'y') when the "
-        "user asks to move or go to a spot without clicking. "
+        "user asks to move or go to a spot without clicking. The optional "
+        "'speed' is smooth, fast, or super_fast; 'insane' remains an alias for "
+        "super_fast. 'duration' overrides its timing. "
         "Use this for app-specific UI actions not covered by a dedicated tool. "
         "For Word, Excel, PowerPoint, Outlook, and Teams, inspect the active app, "
         "use its visible ribbon/search/navigation, make only the requested edits, "
@@ -963,7 +984,7 @@ TOOL = {
         "properties": {
             "action": {
                 "type": "STRING",
-                "description": "type | smart_type | click | left_click | double_click | right_click | drag | hotkey | press | scroll | move | glide | hover | copy | paste | screenshot | wait | clear_field | focus_window | close_app | screen_find | screen_click | random_data | user_data"
+                "description": "type | smart_type | click | left_click | double_click | right_click | drag | hotkey | press | scroll | move | glide | hover | stop_glide | copy | paste | screenshot | wait | clear_field | focus_window | close_app | screen_find | screen_click | random_data | user_data"
             },
             "app_name": {
                 "type": "STRING",
@@ -996,6 +1017,14 @@ TOOL = {
             "y": {
                 "type": "INTEGER",
                 "description": "Y coordinate (for click/move/glide/hover, or optional container target for scroll)"
+            },
+            "duration": {
+                "type": "NUMBER",
+                "description": "Optional positive glide/scroll duration in seconds; values are clamped to 0.05-5"
+            },
+            "speed": {
+                "type": "STRING",
+                "description": "Optional glide profile for move/glide/hover: smooth | fast | super_fast (default: fast; insane is an alias)"
             },
             "button": {
                 "type": "STRING",

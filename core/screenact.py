@@ -60,13 +60,15 @@ NO LANGUAGE, ANYWHERE
 """
 from __future__ import annotations
 
+import math
 import os
 import platform as _platform
+import random
 import re
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import Any, Optional, Union
+from typing import Any, Callable, Optional, Union
 
 from core.lazyimport import LazyModule, installed
 from core.screenview import Element
@@ -388,6 +390,235 @@ LANDING_SLACK_PX = 3
 # test for it (a run must end, not retry) - one string, one place.
 FAILSAFE = "aborted by the mouse-corner failsafe"
 
+_CURSOR_ACTION_LOCK = threading.Lock()
+
+
+def _escape_pressed() -> bool:
+    if os.name != "nt":
+        return False
+    import ctypes
+    return bool(ctypes.windll.user32.GetAsyncKeyState(0x1B) & 0x8000)
+
+
+class SkydiveCursor:
+    """Low-level cursor motion used only after screenact validates a target."""
+
+    def __init__(self, fps: int = 240, accel: float = 0.15, brake: float = 0.35,
+                 curve: float = 0.08, takeover_px: int = 40, speed: str = "fast"):
+        if (not math.isfinite(float(fps)) or fps <= 0
+                or not 0 < accel <= 1 or not 0 < brake <= 1):
+            raise ValueError("fps, accel, and brake must be positive")
+        if (not math.isfinite(curve) or curve < 0
+                or not math.isfinite(float(takeover_px)) or takeover_px <= 0):
+            raise ValueError("curve must be nonnegative and takeover_px must be positive")
+        self.speed = self._normalize_speed(speed)
+        self.fps = fps
+        self.accel = accel
+        self.brake = brake
+        self.curve = curve
+        self.takeover_px = takeover_px
+        self._stop = threading.Event()
+        self._active = threading.Event()
+        self.last_error = ""
+        self.last_position = (0, 0)
+        self._times, self._progress = self._build_profile(accel, brake)
+
+    @staticmethod
+    def _build_profile(accel: float, brake: float, samples: int = 1000
+                       ) -> tuple[tuple[float, ...], tuple[float, ...]]:
+        times = tuple(i / (samples - 1) for i in range(samples))
+        speeds = []
+        for t in times:
+            ramp = max(0.0, min(t / accel, 1.0, (1.0 - t) / brake))
+            speeds.append(ramp * ramp * (3.0 - 2.0 * ramp))
+        distance = [0.0]
+        for i in range(1, samples):
+            distance.append(distance[-1] + (speeds[i] + speeds[i - 1]) / 2.0)
+        total = distance[-1]
+        return times, tuple(value / total for value in distance)
+
+    @staticmethod
+    def _normalize_speed(speed: Optional[str]) -> str:
+        normalized = str(speed or "fast").strip().lower()
+        if normalized == "insane":
+            normalized = "super_fast"
+        if normalized not in {"super_fast", "fast", "smooth"}:
+            raise ValueError("speed must be smooth, fast, or super_fast")
+        return normalized
+
+    def _progress_at(self, t: float) -> float:
+        index = min(int(t * (len(self._times) - 1)), len(self._times) - 2)
+        fraction = (t - self._times[index]) / (self._times[index + 1] - self._times[index])
+        return self._progress[index] + fraction * (
+            self._progress[index + 1] - self._progress[index]
+        )
+
+    def _interrupted(self, last: tuple[int, int]) -> bool:
+        if _escape_pressed():
+            self._stop.set()
+            self.last_error = "the cursor motion was stopped with Esc"
+        if self._stop.is_set():
+            if not self.last_error:
+                self.last_error = "the cursor motion was stopped"
+            return True
+        current = tuple(int(value) for value in pyautogui.position())
+        if math.dist(current, last) > self.takeover_px:
+            self.last_error = "the user took over the mouse"
+            return True
+        return False
+
+    def stop(self) -> bool:
+        """Cancel an active move or scroll from another thread."""
+        if not self._active.is_set():
+            return False
+        self._stop.set()
+        return True
+
+    def move_to(self, x: int, y: int, duration: Optional[float] = None,
+                speed: Optional[str] = None) -> bool:
+        with _CURSOR_ACTION_LOCK:
+            self._stop.clear()
+            self.last_error = ""
+            self._active.set()
+            try:
+                return self._glide(x, y, duration, self._normalize_speed(speed or self.speed))
+            finally:
+                self._active.clear()
+
+    def _glide(self, x: int, y: int, duration: Optional[float], speed: str) -> bool:
+        from core import screenview
+        screenview.ensure_per_monitor_dpi()
+        end = _off_the_stop(int(x), int(y))
+        if duration is not None:
+            duration = float(duration)
+            if not math.isfinite(duration) or duration <= 0:
+                raise ValueError("glide duration must be a positive finite number")
+            duration = min(max(duration, 0.05), 5.0)
+        start = tuple(int(value) for value in pyautogui.position())
+        distance = math.dist(start, end)
+        self.last_position = start
+        if distance < 1:
+            return True
+        if duration is None:
+            base, per_px, longest = {
+                "super_fast": (0.04, 0.0025, 0.14),
+                "fast": (0.08, 0.008, 0.45),
+                "smooth": (0.18, 0.016, 1.2),
+            }[speed]
+            duration = min(base + per_px * math.sqrt(distance), longest)
+
+        dx, dy = end[0] - start[0], end[1] - start[1]
+        bend_sign = random.choice((-1, 1))
+        bend = (-dy * self.curve * bend_sign,
+                dx * self.curve * bend_sign)
+        p0 = start
+        p1 = (start[0] + dx * 0.3 + bend[0],
+              start[1] + dy * 0.3 + bend[1])
+        p2 = (start[0] + dx * 0.7 + bend[0] * 0.5,
+              start[1] + dy * 0.7 + bend[1] * 0.5)
+        p3 = end
+        started = time.perf_counter()
+        last = start
+        with _high_resolution_timer():
+            while True:
+                if self._interrupted(last):
+                    return False
+                t = min((time.perf_counter() - started) / duration, 1.0)
+                progress = self._progress_at(t)
+                u = 1.0 - progress
+                px = (u ** 3 * p0[0] + 3 * u ** 2 * progress * p1[0]
+                      + 3 * u * progress ** 2 * p2[0] + progress ** 3 * p3[0])
+                py = (u ** 3 * p0[1] + 3 * u ** 2 * progress * p1[1]
+                      + 3 * u * progress ** 2 * p2[1] + progress ** 3 * p3[1])
+                last = _off_the_stop(int(round(px)), int(round(py)))
+                pyautogui.moveTo(*last, duration=0)
+                self.last_position = last
+
+                if t >= 1.0:
+                    for _ in range(3):
+                        if self._interrupted(last):
+                            return False
+                        if tuple(pyautogui.position()) == end:
+                            break
+                        pyautogui.moveTo(*end, duration=0)
+                        time.sleep(0.005)
+                    _verify_landing(*end)
+                    self.last_position = end
+                    return True
+                time.sleep(1.0 / self.fps)
+
+    def scroll(self, direction: str, notches: int,
+               duration: Optional[float] = None,
+               prepare: Optional[Callable[[], Optional[str]]] = None) -> bool:
+        with _CURSOR_ACTION_LOCK:
+            self._stop.clear()
+            self.last_error = ""
+            self._active.set()
+            try:
+                total = int(notches)
+                if total <= 0:
+                    raise ValueError("scroll notches must be positive")
+                if duration is None:
+                    duration = min(0.2 + 0.05 * total, 1.0)
+                duration = float(duration)
+                if not math.isfinite(duration) or duration <= 0:
+                    raise ValueError("scroll duration must be a positive finite number")
+                duration = min(max(duration, 0.05), 5.0)
+                if prepare is not None:
+                    problem = prepare()
+                    if problem:
+                        self.last_error = problem
+                        return False
+
+                last = tuple(int(value) for value in pyautogui.position())
+                sent = 0
+                started = time.perf_counter()
+                with _high_resolution_timer():
+                    while sent != total:
+                        if self._interrupted(last):
+                            return False
+                        t = min((time.perf_counter() - started) / duration, 1.0)
+                        wanted = round(total * self._progress_at(t))
+                        if wanted != sent:
+                            _wheel(direction, wanted - sent)
+                            sent = wanted
+                        if t >= 1.0:
+                            break
+                        time.sleep(1.0 / self.fps)
+                return True
+            finally:
+                self._active.clear()
+
+
+def _high_resolution_timer():
+    if os.name != "nt":
+        from contextlib import nullcontext
+        return nullcontext()
+
+    from contextlib import contextmanager
+    import ctypes
+
+    @contextmanager
+    def timer_period():
+        winmm = ctypes.WinDLL("winmm", use_last_error=True)
+        if winmm.timeBeginPeriod(1) != 0:
+            raise OSError("Windows could not enable the 1 ms cursor timer")
+        try:
+            yield
+        finally:
+            if winmm.timeEndPeriod(1) != 0:
+                raise OSError("Windows could not restore the cursor timer period")
+
+    return timer_period()
+
+
+_cursor = SkydiveCursor()
+
+
+def stop_glide() -> bool:
+    """Request cancellation of the active skydive move or scroll."""
+    return _cursor.stop()
+
 
 def _off_the_stop(x: int, y: int) -> tuple[int, int]:
     """A point one pixel inside a screen corner instead of on it. pyautogui
@@ -483,7 +714,22 @@ def _glide_to(x: int, y: int) -> tuple[int, int]:
 
 
 def click(target: Target, *, button: str = "left", clicks: int = 1,
-          expect_process: str = "", hold: tuple = ()) -> Act:
+          expect_process: str = "", hold: tuple = (),
+          on_click: Optional[Callable[[str], None]] = None) -> Act:
+    """Click a target without racing another explicit cursor glide."""
+    if not _CURSOR_ACTION_LOCK.acquire(False):
+        return _fail("click", "another cursor action is already in progress")
+    try:
+        return _click_unlocked(target, button=button, clicks=clicks,
+                               expect_process=expect_process, hold=hold,
+                               on_click=on_click)
+    finally:
+        _CURSOR_ACTION_LOCK.release()
+
+
+def _click_unlocked(target: Target, *, button: str = "left", clicks: int = 1,
+                    expect_process: str = "", hold: tuple = (),
+                    on_click: Optional[Callable[[str], None]] = None) -> Act:
     """Click a control.
 
     `expect_process` is the executable the caller believes owns this control.
@@ -534,6 +780,11 @@ def click(target: Target, *, button: str = "left", clicks: int = 1,
                             interval=0.06 if clicks > 1 else 0.0)
         finally:
             _release_keys(held)
+        if on_click is not None:
+            try:
+                on_click(btn)
+            except Exception as exc:
+                warnings.append(f"the click ripple could not be shown: {exc}")
         time.sleep(AFTER_CLICK_S)
     except Exception as e:
         if type(e).__name__ == "FailSafeException":
@@ -744,13 +995,14 @@ def hover(target: Target) -> Act:
                point=result.point, detail=result.detail)
 
 
-def glide(target: Target) -> Act:
-    """Move to a requested pointer position with a short, verified glide.
+def glide(target: Target, *, duration: Optional[float] = None,
+          speed: Optional[str] = None) -> Act:
+    """Move to a requested pointer position with a verified skydive glide.
 
-    This is for explicit pointer movement, hover requests, and the final
-    approach for clicks. Other low-level placement (such as positioning over
-    a scroll container) keeps `_place`'s direct arrival so it does not trigger
-    hover menus unnecessarily.
+    This is for explicit pointer movement and hover requests. Clicks and other
+    low-level placement keep their short, straight approach so the cursor does
+    not trigger unrelated hover menus on its way. `speed` selects the default
+    timing profile when no explicit duration is supplied.
     """
     ok, why = available()
     if not ok:
@@ -760,7 +1012,11 @@ def glide(target: Target) -> Act:
         return refusal
     assert point is not None
     try:
-        x, y = _glide_to(point.x, point.y)
+        if not _cursor.move_to(point.x, point.y, duration, speed=speed):
+            return _fail("move", _cursor.last_error or "the cursor glide was cancelled",
+                         target=point.label, origin=point.origin,
+                         point=(point.x, point.y))
+        x, y = _cursor.last_position
     except Exception as e:
         if type(e).__name__ == "FailSafeException":
             return _fail("move", FAILSAFE, target=point.label, origin=point.origin,
@@ -772,6 +1028,15 @@ def glide(target: Target) -> Act:
 
 
 def drag(start: Target, end: Target, *, duration: float = 0.45) -> Act:
+    if not _CURSOR_ACTION_LOCK.acquire(False):
+        return _fail("drag", "another cursor action is already in progress")
+    try:
+        return _drag_unlocked(start, end, duration=duration)
+    finally:
+        _CURSOR_ACTION_LOCK.release()
+
+
+def _drag_unlocked(start: Target, end: Target, *, duration: float = 0.45) -> Act:
     ok, why = available()
     if not ok:
         return _fail("drag", why)
@@ -865,7 +1130,8 @@ def _wheel(direction: str, notches: int) -> None:
 
 
 def scroll(direction: str = "down", amount: int = 3, *,
-           target: Optional[Target] = None) -> Act:
+           target: Optional[Target] = None,
+           duration: Optional[float] = None) -> Act:
     """Scroll, optionally with the cursor parked over a particular container.
 
     Where the cursor is matters: a page with a scrollable sidebar scrolls
@@ -881,22 +1147,29 @@ def scroll(direction: str = "down", amount: int = 3, *,
         return _fail("scroll", f"unsupported scroll direction: {direction!r}; use up, down, left, or right")
 
     label, origin = "", ""
+    prepare = None
     if target is not None:
         point, refusal = _resolve(target, "scroll")
         if refusal is not None:
             return refusal
         assert point is not None
         label, origin = point.label, point.origin
-        try:
-            _place(point.x, point.y)
-        except Exception as e:
-            return _fail("scroll", f"the cursor could not be moved: {e}")
-        if _lands_on_self(point.x, point.y):
-            return _fail("scroll", SELF_POINT, target=label, origin=origin)
+        def prepare_target() -> Optional[str]:
+            try:
+                _place(point.x, point.y)
+            except Exception as e:
+                return f"the cursor could not be moved: {e}"
+            if _lands_on_self(point.x, point.y):
+                return SELF_POINT
+            return None
+
+        prepare = prepare_target
 
     clicks = max(1, min(20, int(amount or 3)))
     try:
-        _wheel(norm_dir, clicks)
+        if not _cursor.scroll(norm_dir, clicks, duration, prepare=prepare):
+            return _fail("scroll", _cursor.last_error or "the scroll was cancelled",
+                         target=label, origin=origin)
         time.sleep(AFTER_KEY_S)
     except Exception as e:
         return _fail("scroll", f"the scroll could not be delivered: {e}")

@@ -86,6 +86,9 @@ from gui.overlays import (
     RemoteKeyOverlay,
     SetupOverlay,
     CursorPipOverlay,
+    GlowBorderOverlay,
+    hide_system_cursor,
+    restore_system_cursor,
     LassoSelectOverlay,
 )
 from gui.providers_panel import (
@@ -112,6 +115,7 @@ class MainWindow(QMainWindow):
     _screen_watch_sig = pyqtSignal(bool)
     _computer_control_sig = pyqtSignal(bool)
     _screen_agent_sig = pyqtSignal(bool)
+    _cursor_click_sig = pyqtSignal(str)
     _screen_select_sig = pyqtSignal(object)
     _screen_select_cancel_sig = pyqtSignal()
     _screen_ask_hotkey_sig = pyqtSignal()
@@ -149,6 +153,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self._face_path = face_path
         self._cursor_pip: CursorPipOverlay | None = None
+        self._cursor_border: GlowBorderOverlay | None = None
         self._screen_agent_active = False
         self._computer_control_active = False
         self._lasso_overlay: LassoSelectOverlay | None = None
@@ -461,6 +466,7 @@ class MainWindow(QMainWindow):
         self._screen_watch_sig.connect(self._apply_screen_watch_status)
         self._computer_control_sig.connect(self._apply_computer_control_mode)
         self._screen_agent_sig.connect(self._set_screen_agent_active)
+        self._cursor_click_sig.connect(self._show_cursor_click)
         self._screen_select_sig.connect(self._show_screen_selection)
         self._screen_select_cancel_sig.connect(self._cancel_screen_selection)
         self._screen_ask_hotkey_sig.connect(self._send_screen_ask_hotkey)
@@ -2565,17 +2571,60 @@ class MainWindow(QMainWindow):
         if self._screen_agent_active or self._computer_control_active:
             if self._cursor_pip is None:
                 try:
+                    self._cursor_border = GlowBorderOverlay()
+                    self._cursor_border.show()
+                    self._cursor_border.raise_()
                     self._cursor_pip = CursorPipOverlay()
                     self._cursor_pip.show()
                     self._cursor_pip.raise_()
                 except Exception as exc:
+                    if self._cursor_border is not None:
+                        self._cursor_border.close()
+                        self._cursor_border.deleteLater()
+                    self._cursor_border = None
+                    if self._cursor_pip is not None:
+                        self._cursor_pip.close()
+                        self._cursor_pip.deleteLater()
                     self._cursor_pip = None
-                    self._log.append_log(f"SYS: Cursor feedback unavailable: {exc}")
+                    self._log.append_log(f"SYS: Cursor overlay unavailable: {exc}")
+                    return
+                try:
+                    hidden = hide_system_cursor()
+                except Exception as exc:
+                    self._log.append_log(f"ERR: Could not hide the system cursor: {exc}")
+                    try:
+                        restore_system_cursor()
+                    except Exception as restore_exc:
+                        self._cursor_pip.set_custom_pointer_visible(True)
+                        self._log.append_log(
+                            f"ERR: Could not restore the system cursor: {restore_exc}"
+                        )
+                    else:
+                        self._cursor_pip.set_custom_pointer_visible(False)
+                else:
+                    self._cursor_pip.set_custom_pointer_visible(
+                        hidden or sys.platform != "win32"
+                    )
+            return
+        try:
+            restore_system_cursor()
+        except Exception as exc:
+            self._log.append_log(f"ERR: Could not restore the system cursor: {exc}")
+            if self._cursor_pip is not None:
+                self._cursor_pip.set_custom_pointer_visible(True)
             return
         pip, self._cursor_pip = self._cursor_pip, None
         if pip is not None:
             pip.close()
             pip.deleteLater()
+        border, self._cursor_border = self._cursor_border, None
+        if border is not None:
+            border.close()
+            border.deleteLater()
+
+    def _show_cursor_click(self, button: str):
+        if self._cursor_pip is not None:
+            self._cursor_pip.show_click(button)
 
     def _send_screen_ask_hotkey(self):
         """Route the shortcut through the normal voice command path on a worker."""
@@ -2603,7 +2652,9 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
         self._cancel_screen_selection()
+        self._computer_control_active = False
         self._set_screen_agent_active(False)
+        self._sync_cursor_pip()
         super().closeEvent(event)
 
     # ── the coding agent, live ───────────────────────────────────────────────
