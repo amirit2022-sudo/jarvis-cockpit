@@ -2698,7 +2698,7 @@ class JarvisLive:
                 try:
                     chunk = await asyncio.wait_for(
                         self.audio_in_queue.get(),
-                        timeout=0.1
+                        timeout=0.05
                     )
                 except asyncio.TimeoutError:
                     if (
@@ -2714,9 +2714,9 @@ class JarvisLive:
 
                 # Batch all immediately-available chunks into one write to reduce
                 # thread-pool round-trips (was one asyncio.to_thread per 50ms slice).
-                # Cap at ~100 ms so hands-free talk-over interrupt stops audio immediately.
+                # Cap at ~50 ms so first audio plays fast and talk-over stops immediately.
                 batch = bytearray(chunk)
-                while len(batch) < 4800:   # 4800 bytes ≈ 100 ms at 24 kHz / 16-bit mono
+                while len(batch) < 2400:   # 2400 bytes ≈ 50 ms at 24 kHz / 16-bit mono
                     try:
                         batch.extend(self.audio_in_queue.get_nowait())
                     except asyncio.QueueEmpty:

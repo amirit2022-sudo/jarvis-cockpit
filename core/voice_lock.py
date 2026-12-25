@@ -37,10 +37,10 @@ DEFAULT_THRESHOLD = 0.72
 UNLOCK_HOLD_S = 1.6
 PRE_ROLL_S = 0.45
 WINDOW_S = 0.65
-SCORE_EVERY_S = 0.15
+SCORE_EVERY_S = 0.10
 
 # Minimum RMS energy (normalized -1..1) for a frame to count as voiced speech.
-_FRAME_MIN_RMS = 0.006
+_FRAME_MIN_RMS = 0.005
 _PRE_EMPHASIS = 0.97
 _N_MELS = 26
 _N_MFCC = 16
@@ -471,13 +471,13 @@ class VoiceGate:
             chunk_rms = float(np.sqrt(np.mean(arr * arr) + 1e-12)) if arr.size else 0.0
             should_score = (
                 chunk_rms >= _FRAME_MIN_RMS * 0.6
-                and self._buffer_samples >= int(sr * 0.30)
+                and self._buffer_samples >= int(sr * 0.16)
                 and (ts - self._last_score_at) >= SCORE_EVERY_S
             )
             if should_score:
                 self._last_score_at = ts
                 window = np.concatenate(list(self._buffer))
-                emb = extract_embedding(window, sr, min_voiced_s=0.20)
+                emb = extract_embedding(window, sr, min_voiced_s=0.10)
                 if emb is not None:
                     score = self._profile.score(emb)
                     self._last_score = score
