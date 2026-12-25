@@ -296,10 +296,17 @@ def get_turn_tuning() -> dict:
         except (TypeError, ValueError):
             return default
 
+    def _float(key, default, lo, hi):
+        try:
+            return max(lo, min(hi, float(cfg.get(key, default))))
+        except (TypeError, ValueError):
+            return default
+
     return {
         "enabled":    bool(cfg.get("enabled", True)),
-        "silence_ms": _int("silence_ms", 200, 200, 3000),
-        "prefix_ms":  _int("prefix_ms", 160, 0, 1000),
+        "silence_ms": _int("silence_ms", 120, 100, 3000),
+        "prefix_ms":  _int("prefix_ms", 100, 0, 1000),
+        "mic_gain":   _float("mic_gain", 1.6, 1.0, 3.0),
         # "high" = quicker to decide speech has ended.
         "end_sensitivity":   str(cfg.get("end_sensitivity", "high")).lower(),
         "start_sensitivity": str(cfg.get("start_sensitivity", "high")).lower(),

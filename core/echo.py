@@ -60,7 +60,7 @@ import numpy as np
 _BAND_EDGES = (200, 400, 700, 1100, 1700, 2600, 3800, 5200, 7000)
 
 _HISTORY_S = 1.5      # how far back an echo could plausibly have been played
-_MIN_LEVEL = 0.06     # below this the mic is room noise; nothing to decide
+_MIN_LEVEL = 0.025    # high hearing sensitivity so quiet voices register quickly
 
 # The threshold is not a tuned constant. It is placed just above essentially ALL
 # the echo this particular room has been seen to produce. Residuals measured on
@@ -85,8 +85,8 @@ _HEAD_MULT = 1.15     # ...with this much headroom above it
 # so a level test can never be passed. Time can: echo wobbles around its median
 # while a person talking holds above it, so such rooms hold the evidence longer.
 _UNRELIABLE_FLOOR = 0.22
-_BLOCKS_NORMAL = 3    # ~96 ms of sustained evidence for snappy talk-over
-_BLOCKS_NOISY = 7      # ~224 ms when the room is reverberant
+_BLOCKS_NORMAL = 4    # ~64 ms of sustained evidence at 256-sample mic blocks
+_BLOCKS_NOISY = 10     # ~160 ms when the room is reverberant
 
 _FLOOR_WINDOW = 60    # blocks kept to characterise the room's echo
 _FLOOR_Q = 35         # percentile taken as "typical echo here"

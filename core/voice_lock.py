@@ -37,10 +37,10 @@ DEFAULT_THRESHOLD = 0.72
 UNLOCK_HOLD_S = 1.6
 PRE_ROLL_S = 0.45
 WINDOW_S = 0.65
-SCORE_EVERY_S = 0.25
+SCORE_EVERY_S = 0.15
 
 # Minimum RMS energy (normalized -1..1) for a frame to count as voiced speech.
-_FRAME_MIN_RMS = 0.012
+_FRAME_MIN_RMS = 0.006
 _PRE_EMPHASIS = 0.97
 _N_MELS = 26
 _N_MFCC = 16

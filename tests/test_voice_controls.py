@@ -10,8 +10,11 @@ class VoiceControlTests(unittest.TestCase):
         with patch("memory.config_manager.load_api_keys", return_value={}):
             tuning = get_turn_tuning()
 
-        self.assertEqual(tuning["silence_ms"], 200)
+        self.assertEqual(tuning["silence_ms"], 120)
+        self.assertEqual(tuning["prefix_ms"], 100)
+        self.assertEqual(tuning["mic_gain"], 1.6)
         self.assertEqual(tuning["start_sensitivity"], "high")
+        self.assertEqual(tuning["end_sensitivity"], "high")
 
     def test_turn_tuning_preserves_custom_silence_pause(self):
         with patch(

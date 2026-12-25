@@ -121,7 +121,7 @@ LIVE_MODEL          = "models/gemini-3.1-flash-live-preview"
 CHANNELS            = 1
 SEND_SAMPLE_RATE    = 16000 
 RECEIVE_SAMPLE_RATE = 24000
-CHUNK_SIZE          = 512
+CHUNK_SIZE          = 256
 
 # RMS below which 16-bit PCM is treated as room silence; above _LEVEL_FULL it
 # reads as a full-height waveform. Tuned so ordinary speech lands mid-range and
@@ -129,6 +129,14 @@ CHUNK_SIZE          = 512
 _LEVEL_FLOOR = 60.0
 _LEVEL_FULL  = 2600.0
 _SCREEN_WATCH_INTERVAL = 0.35
+
+
+def _boost_mic_pcm(samples, gain: float = 1.6):
+    """Apply clean software mic gain with hard-clip protection (int16 PCM)."""
+    if gain <= 1.01:
+        return samples
+    boosted = np.asarray(samples, dtype=np.float32) * float(gain)
+    return np.clip(boosted, -32768.0, 32767.0).astype(np.int16)
 
 
 def _pcm_level(samples) -> float:
@@ -705,8 +713,9 @@ class JarvisLive:
         self._recent_tool_metrics: list[dict] = []
         self._tool_error_count = 0
         self._mic_active = False
-        self._barge_in_sensitivity = get_turn_tuning().get("barge_in_sensitivity", "normal")
+        self._barge_in_sensitivity = get_turn_tuning().get("barge_in_sensitivity", "sensitive")
         self._barge_in_enabled = get_turn_tuning().get("barge_in_enabled", True)
+        self._mic_gain = float(get_turn_tuning().get("mic_gain", 1.6))
         self.ui.diagnostics_provider = self._diagnostics_snapshot
         self.ui.on_undo = self._undo_from_ui
         self._asst_name     = "JARVI    S"   # updated each session from config
@@ -2322,13 +2331,14 @@ class JarvisLive:
                 return
             
             if not self.ui.muted and not self._phone_active:
+                boosted = _boost_mic_pcm(indata, getattr(self, "_mic_gain", 1.6))
                 if self._voice_gate.enabled:
-                    chunks = self._voice_gate.filter_chunk(indata, SEND_SAMPLE_RATE)
+                    chunks = self._voice_gate.filter_chunk(boosted, SEND_SAMPLE_RATE)
                     if not chunks:
                         return
                 else:
-                    chunks = [indata.tobytes()]
-                self._voice_tone.observe(indata)
+                    chunks = [boosted.tobytes()]
+                self._voice_tone.observe(boosted)
                 for chunk in chunks:
                     loop.call_soon_threadsafe(
                         self.out_queue.put_nowait,
@@ -2338,7 +2348,7 @@ class JarvisLive:
                 # the user's actual voice while listening. Purely cosmetic — any
                 # failure here must never disturb the mic.
                 try:
-                    self.ui.set_audio_level(_pcm_level(indata))
+                    self.ui.set_audio_level(_pcm_level(boosted))
                 except Exception:
                     pass
 
