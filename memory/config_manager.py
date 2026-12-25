@@ -205,15 +205,6 @@ def save_voice_lock_threshold(threshold: float) -> None:
     _write_config(data)
 
 
-def get_double_clap_enabled() -> bool:
-    """Whether the local double-clap wake listener is enabled."""
-    return bool(load_api_keys().get("double_clap_enabled", False))
-
-
-def save_double_clap_enabled(enabled: bool) -> None:
-    _save_flag("double_clap_enabled", enabled)
-
-
 def get_fullscreen_at_start() -> bool:
     return bool(load_api_keys().get("fullscreen_at_start", False))
 
@@ -313,12 +304,12 @@ def get_turn_tuning() -> dict:
         "end_sensitivity":   str(cfg.get("end_sensitivity", "high")).lower(),
         "start_sensitivity": str(cfg.get("start_sensitivity", "high")).lower(),
         "barge_in_sensitivity": str(cfg.get("barge_in_sensitivity", "sensitive")).lower()
-        if str(cfg.get("barge_in_sensitivity", "normal")).lower() in {"sensitive", "normal", "cautious"}
-        else "normal",
+        if str(cfg.get("barge_in_sensitivity", "sensitive")).lower() in {"sensitive", "normal", "cautious"}
+        else "sensitive",
         "barge_in_enabled": bool(cfg.get("barge_in_enabled", True)),
-        "speech_pace": str(cfg.get("speech_pace", "normal")).lower()
-        if str(cfg.get("speech_pace", "normal")).lower() in {"brisk", "normal", "deliberate"}
-        else "normal",
+        "speech_pace": str(cfg.get("speech_pace", "deliberate")).lower()
+        if str(cfg.get("speech_pace", "deliberate")).lower() in {"brisk", "normal", "deliberate"}
+        else "deliberate",
     }
 
 

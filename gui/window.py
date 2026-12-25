@@ -197,13 +197,11 @@ class MainWindow(QMainWindow):
         self.get_plugin_settings = None # callable: () -> list[dict] settings schemas, set by JarvisLive
         self.on_wake_toggle    = None   # callable: (enable: bool) -> str, set by JarvisLive
         self.on_wake_manual    = None   # callable: () -> None — manual sleep/wake
-        self.on_clap_toggle    = None   # callable: (enable: bool) -> str, set by JarvisLive
         self.on_voice_lock_toggle = None  # callable: (enable: bool) -> str, set by JarvisLive
         self.on_voice_enroll   = None   # callable: (done_cb) -> str, set by JarvisLive
         self.on_push_to_talk   = None   # callable: (enable: bool) -> str scope
         self.ptt_hold          = None   # callable: (held: bool) -> None — windowed chord
         self.wake_get_state    = None   # callable: () -> dict {enabled, awake, ready}
-        self.clap_get_state    = None   # callable: () -> bool
         self.voice_lock_get_state = None  # callable: () -> dict {enabled, enrolled}
         self._muted            = False
         self._current_file: str | None = None
@@ -2040,8 +2038,6 @@ class MainWindow(QMainWindow):
 
         self._wake_btn = _row(QPushButton())
         self._wake_btn.clicked.connect(self._toggle_wake_word)
-        self._clap_btn = _row(QPushButton())
-        self._clap_btn.clicked.connect(self._toggle_clap)
         self._voice_lock_btn = _row(QPushButton())
         self._voice_lock_btn.clicked.connect(self._toggle_voice_lock)
         self._voice_enroll_btn = _row(QPushButton())
@@ -2051,7 +2047,6 @@ class MainWindow(QMainWindow):
         # Neutral until the real state lands from the background warm-up.
         self._wake_btn.setText("🎙  WAKE WORD")
         self._wake_btn.setStyleSheet(self._BTN_DIM)
-        self._refresh_clap_btn()
         self._refresh_voice_lock_btn()
         self._wake_sleep_btn.hide()
 
@@ -3496,42 +3491,6 @@ class MainWindow(QMainWindow):
             self._wake_btn.setText("🎙  WAKE WORD: OFF")
             self._wake_btn.setStyleSheet(_off)
             self._wake_sleep_btn.hide()
-
-    def _clap_enabled(self) -> bool:
-        if self.clap_get_state:
-            try:
-                return bool(self.clap_get_state())
-            except Exception:
-                pass
-        try:
-            from memory.config_manager import get_double_clap_enabled
-            return get_double_clap_enabled()
-        except Exception:
-            return False
-
-    def _refresh_clap_btn(self) -> None:
-        if not hasattr(self, "_clap_btn"):
-            return
-        enabled = self._clap_enabled()
-        supported = _OS == "Windows"
-        self._clap_btn.setEnabled(supported)
-        self._clap_btn.setText(f"👏  CLAP TO START: {'ON' if enabled else 'OFF'}")
-        self._clap_btn.setStyleSheet(btn_css("on" if enabled else "off"))
-        self._clap_btn.setToolTip(
-            "A local double clap wakes or starts JARVIS and opens the short-lived "
-            "remote access screen. Microphone audio is analyzed locally." if supported
-            else "Double-clap background wake is currently supported on Windows.")
-
-    def _toggle_clap(self) -> None:
-        if not self.on_clap_toggle:
-            self._log_sig.emit("ERR: Double-clap wake is not available yet.")
-            return
-        try:
-            message = self.on_clap_toggle(not self._clap_enabled())
-        except Exception as e:
-            message = f"ERR: Double-clap wake could not be changed: {e}"
-        self._log_sig.emit(str(message))
-        self._refresh_clap_btn()
 
     def _voice_lock_state(self) -> dict:
         if self.voice_lock_get_state:

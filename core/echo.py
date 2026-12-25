@@ -76,7 +76,7 @@ _MIN_LEVEL = 0.06     # below this the mic is room noise; nothing to decide
 # quiet setup even a voice whose formants sit close to ours stands clear of the
 # echo, and in a bad one nothing reliably does. The right response to the last
 # row is to say so — not to interrupt at random.
-_MIN_USER = 0.15      # never call anything below this a voice
+_MIN_USER = 0.13      # never call anything below this a voice
 _HEAD_Q = 97          # percentile of observed echo the threshold must clear
 _HEAD_MULT = 1.15     # ...with this much headroom above it
 
@@ -85,12 +85,12 @@ _HEAD_MULT = 1.15     # ...with this much headroom above it
 # so a level test can never be passed. Time can: echo wobbles around its median
 # while a person talking holds above it, so such rooms hold the evidence longer.
 _UNRELIABLE_FLOOR = 0.22
-_BLOCKS_NORMAL = 5    # ~160 ms of sustained evidence at 512-sample mic blocks
-_BLOCKS_NOISY = 12    # ~384 ms when the room is this hard
+_BLOCKS_NORMAL = 3    # ~96 ms of sustained evidence for snappy talk-over
+_BLOCKS_NOISY = 7      # ~224 ms when the room is reverberant
 
 _FLOOR_WINDOW = 60    # blocks kept to characterise the room's echo
 _FLOOR_Q = 35         # percentile taken as "typical echo here"
-_WARMUP = 16          # blocks (~0.5 s) of listening before judging anyone
+_WARMUP = 10          # blocks (~0.32 s) of listening before judging anyone
 _RELEARN_RUN = 28     # a 'voice' lasting this long means the room changed
 
 

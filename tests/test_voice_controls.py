@@ -22,16 +22,13 @@ class VoiceControlTests(unittest.TestCase):
 
         self.assertEqual(tuning["silence_ms"], 700)
 
-    def test_double_clap_wakes_and_opens_remote_control(self):
-        live = JarvisLive.__new__(JarvisLive)
-        live._awake = False
-        live.ui = MagicMock()
-        live.ui.muted = False
+    def test_turn_tuning_defaults_to_deliberate_pace_and_sensitive_talk_over(self):
+        with patch("memory.config_manager.load_api_keys", return_value={}):
+            tuning = get_turn_tuning()
 
-        live._on_double_clap()
-
-        self.assertTrue(live._awake)
-        live.ui.open_remote_control.assert_called_once_with()
+        self.assertEqual(tuning["speech_pace"], "deliberate")
+        self.assertTrue(tuning["barge_in_enabled"])
+        self.assertEqual(tuning["barge_in_sensitivity"], "sensitive")
 
     def test_talk_over_toggle_persists_the_live_setting(self):
         live = JarvisLive.__new__(JarvisLive)
