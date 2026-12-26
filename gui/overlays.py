@@ -25,7 +25,7 @@ from PyQt6.QtCore import (
 )
 from PyQt6.QtGui import (
     QBrush, QColor, QConicalGradient, QCursor, QDragEnterEvent, QDropEvent, QFont,
-    QFontDatabase, QKeySequence, QLinearGradient, QPainter, QPainterPath,
+    QFontDatabase, QFontMetrics, QKeySequence, QLinearGradient, QPainter, QPainterPath,
     QPen, QPixmap, QRadialGradient, QShortcut, QGuiApplication,
 )
 from PyQt6.QtWidgets import (
@@ -2919,3 +2919,200 @@ class LassoSelectOverlay(QWidget):
             self.finished.emit(None)
             return
         super().keyPressEvent(event)
+
+
+class VisualExplainerOverlay(QWidget):
+    """Click-through translucent screen annotation with an arrow and explanation."""
+
+    finished = pyqtSignal()
+
+    def __init__(self, payload: dict):
+        super().__init__(None)
+        self._payload = dict(payload or {})
+        flags = (
+            Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.Tool
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.WindowDoesNotAcceptFocus
+            | Qt.WindowType.WindowTransparentForInput
+        )
+        self.setWindowFlags(flags)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setGeometry(CursorPipOverlay._desktop_rect())
+        self._closed = False
+        self._dismiss = QTimer(self)
+        self._dismiss.setSingleShot(True)
+        self._dismiss.timeout.connect(self._finish)
+        seconds = max(5, min(45, int(self._payload.get("duration", 18))))
+        self._duration_ms = seconds * 1000
+
+    def begin(self):
+        self.show()
+        self.raise_()
+        self._dismiss.start(self._duration_ms)
+        self.update()
+
+    def _finish(self):
+        if self._closed:
+            return
+        self._closed = True
+        self.hide()
+        self.finished.emit()
+
+    def closeEvent(self, event):
+        self._dismiss.stop()
+        if not self._closed:
+            self._closed = True
+            self.finished.emit()
+        event.accept()
+
+    @staticmethod
+    def _clamp(value, low, high):
+        return max(low, min(high, value))
+
+    def paintEvent(self, _event):
+        data = self._payload
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.fillRect(self.rect(), QColor(1, 7, 16, 74))
+
+        raw = data.get("rect") or [0, 0, 0, 0]
+        try:
+            gx, gy, gw, gh = (float(raw[i]) for i in range(4))
+        except (TypeError, ValueError, IndexError):
+            p.end()
+            return
+        if gw < 12 or gh < 12:
+            p.end()
+            return
+
+        origin = self.geometry().topLeft()
+        target = QRectF(gx - origin.x(), gy - origin.y(), gw, gh)
+        target = target.intersected(QRectF(self.rect()))
+        if target.isEmpty():
+            p.end()
+            return
+
+        circle = str(data.get("shape", "rectangle")).lower() == "circle"
+        accent = QColor("#35D9FF")
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(53, 217, 255, 35))
+        if circle:
+            p.drawEllipse(target.adjusted(-3, -3, 3, 3))
+        else:
+            p.drawRoundedRect(target.adjusted(-3, -3, 3, 3), 8, 8)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(QColor(53, 217, 255, 75), 9))
+        if circle:
+            p.drawEllipse(target)
+        else:
+            p.drawRoundedRect(target, 8, 8)
+        p.setPen(QPen(accent, 2.6))
+        if circle:
+            p.drawEllipse(target)
+        else:
+            p.drawRoundedRect(target, 8, 8)
+
+        pointer = data.get("pointer") or [gx + gw / 2, gy + gh / 2]
+        try:
+            tip = QPointF(float(pointer[0]) - origin.x(),
+                          float(pointer[1]) - origin.y())
+        except (TypeError, ValueError, IndexError):
+            tip = target.center()
+        if not target.contains(tip):
+            tip = target.center()
+
+        card_w = min(390.0, max(260.0, self.width() - 36.0))
+        title = str(data.get("title") or "VISUAL EXPLAINER")[:64]
+        body = " ".join(str(data.get("explanation") or "").split())[:520]
+        body_font = hud_font(9)
+        metrics = QFontMetrics(body_font)
+        body_bounds = metrics.boundingRect(
+            0, 0, int(card_w - 32), 210, int(Qt.TextFlag.TextWordWrap), body
+        )
+        card_h = max(112.0, min(270.0, float(body_bounds.height() + 66)))
+        center = target.center()
+        margin = 18.0
+
+        if target.right() + card_w + 34 <= self.width():
+            card_x = target.right() + 22
+            card_y = center.y() - card_h / 2
+        elif target.left() - card_w - 34 >= 0:
+            card_x = target.left() - card_w - 22
+            card_y = center.y() - card_h / 2
+        elif target.bottom() + card_h + 34 <= self.height():
+            card_x = center.x() - card_w / 2
+            card_y = target.bottom() + 22
+        else:
+            card_x = center.x() - card_w / 2
+            card_y = target.top() - card_h - 22
+
+        card_x = self._clamp(card_x, margin, max(margin, self.width() - card_w - margin))
+        card_y = self._clamp(card_y, margin, max(margin, self.height() - card_h - margin))
+        card = QRectF(card_x, card_y, card_w, card_h)
+
+        if abs(card.center().x() - tip.x()) > abs(card.center().y() - tip.y()):
+            edge = QPointF(
+                card.left() if card.center().x() > tip.x() else card.right(),
+                self._clamp(tip.y(), card.top() + 12, card.bottom() - 12),
+            )
+        else:
+            edge = QPointF(
+                self._clamp(tip.x(), card.left() + 12, card.right() - 12),
+                card.top() if card.center().y() > tip.y() else card.bottom(),
+            )
+
+        dx, dy = edge.x() - tip.x(), edge.y() - tip.y()
+        length = max(1.0, math.hypot(dx, dy))
+        ux, uy = dx / length, dy / length
+        base = QPointF(tip.x() + ux * 15, tip.y() + uy * 15)
+        wing1 = QPointF(base.x() - ux * 9 - uy * 6,
+                        base.y() - uy * 9 + ux * 6)
+        wing2 = QPointF(base.x() - ux * 9 + uy * 6,
+                        base.y() - uy * 9 - ux * 6)
+        p.setPen(QPen(QColor(0, 0, 0, 160), 7, Qt.PenStyle.SolidLine,
+                      Qt.PenCapStyle.RoundCap))
+        p.drawLine(edge, tip)
+        p.setPen(QPen(accent, 2.5, Qt.PenStyle.SolidLine,
+                      Qt.PenCapStyle.RoundCap))
+        p.drawLine(edge, tip)
+        arrow = QPainterPath()
+        arrow.moveTo(tip)
+        arrow.lineTo(wing1)
+        arrow.lineTo(wing2)
+        arrow.closeSubpath()
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(accent)
+        p.drawPath(arrow)
+
+        p.setPen(QPen(QColor(53, 217, 255, 210), 1.2))
+        p.setBrush(QColor(2, 13, 25, 239))
+        p.drawRoundedRect(card, 12, 12)
+        p.setFont(hud_font(10, QFont.Weight.Bold))
+        p.setPen(QColor("#67E3FF"))
+        p.drawText(
+            QRectF(card.left() + 16, card.top() + 10, card.width() - 32, 24),
+            int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft),
+            title,
+        )
+        p.setPen(QPen(QColor(53, 217, 255, 85), 1))
+        p.drawLine(QPointF(card.left() + 16, card.top() + 40),
+                   QPointF(card.right() - 16, card.top() + 40))
+        p.setFont(body_font)
+        p.setPen(QColor("#F0F7FF"))
+        p.drawText(
+            QRectF(card.left() + 16, card.top() + 49,
+                   card.width() - 32, card.height() - 68),
+            int(Qt.TextFlag.TextWordWrap | Qt.AlignmentFlag.AlignLeft
+                | Qt.AlignmentFlag.AlignTop),
+            body,
+        )
+        p.setFont(hud_font(7, QFont.Weight.Bold))
+        p.setPen(QColor(145, 181, 198))
+        p.drawText(
+            QRectF(card.left() + 16, card.bottom() - 18, card.width() - 32, 12),
+            int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter),
+            "AUTO-CLOSE",
+        )
+        p.end()

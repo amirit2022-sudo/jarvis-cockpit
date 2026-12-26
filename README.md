@@ -14,3 +14,10 @@ The ambition then grew from an assistant that responds to commands into one that
 Finally, Ryzen was prepared for sharing. The project was organized into a Git repository, common secrets and private runtime data were excluded, and the source was pushed to the public GitHub repository. The upload included the application code, agents, tests, and model files, while keeping API keys, face profiles, conversations, and personal memories private.
 
 That is Ryzen’s journey so far: from a command-line experiment, to a personalized voice assistant, to a desktop-control project with agents, vision, memory, and a public codebase. The next stage is making each feature dependable—one working capability at a time.
+
+
+## Visual Explainer
+
+Ask JARVIS to explain a visible control or screen item. It analyses the active display, highlights the
+target with a translucent rectangle or circle, points to it with an arrow, and shows a short explanation
+in a floating callout. The overlay is click-through and closes automatically.

@@ -353,6 +353,11 @@ class JarvisUI:
         """Dismiss a pending lasso selection safely from a worker thread."""
         self._win._screen_select_cancel_sig.emit()
 
+    def show_visual_explainer(self, payload: dict) -> None:
+        """Thread-safe: annotate a desktop target with an arrow and explanation."""
+        if isinstance(payload, dict):
+            self._win._visual_explainer_sig.emit(dict(payload))
+
     def write_log(self, text: str):
         self._win._log_sig.emit(text)
 

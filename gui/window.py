@@ -90,6 +90,7 @@ from gui.overlays import (
     hide_system_cursor,
     restore_system_cursor,
     LassoSelectOverlay,
+    VisualExplainerOverlay,
 )
 from gui.providers_panel import (
     ProvidersOverlay,
@@ -118,6 +119,7 @@ class MainWindow(QMainWindow):
     _cursor_click_sig = pyqtSignal(str)
     _screen_select_sig = pyqtSignal(object)
     _screen_select_cancel_sig = pyqtSignal()
+    _visual_explainer_sig = pyqtSignal(object)
     _screen_ask_hotkey_sig = pyqtSignal()
     _content_sig    = pyqtSignal(str, str)   # (title, text) — thread-safe content display
     _writing_show_sig = pyqtSignal(str, bool)  # prompt, record turn — central writing view
@@ -158,6 +160,7 @@ class MainWindow(QMainWindow):
         self._computer_control_active = False
         self._lasso_overlay: LassoSelectOverlay | None = None
         self._lasso_callback = None
+        self._visual_explainer_overlay: VisualExplainerOverlay | None = None
 
         # Load customization from config
         _cfg = _read_full_config()
@@ -467,6 +470,7 @@ class MainWindow(QMainWindow):
         self._cursor_click_sig.connect(self._show_cursor_click)
         self._screen_select_sig.connect(self._show_screen_selection)
         self._screen_select_cancel_sig.connect(self._cancel_screen_selection)
+        self._visual_explainer_sig.connect(self._show_visual_explainer)
         self._screen_ask_hotkey_sig.connect(self._send_screen_ask_hotkey)
         from memory.config_manager import get_computer_control_enabled
         self._apply_computer_control_mode(get_computer_control_enabled(), reconnect=False)
@@ -2555,6 +2559,31 @@ class MainWindow(QMainWindow):
             except Exception:
                 pass
 
+    def _show_visual_explainer(self, payload):
+        """Show a click-through annotation on the Qt main thread."""
+        self._hide_visual_explainer()
+        try:
+            overlay = VisualExplainerOverlay(payload if isinstance(payload, dict) else {})
+            self._visual_explainer_overlay = overlay
+            overlay.finished.connect(self._clear_visual_explainer)
+            overlay.begin()
+        except Exception as exc:
+            self._visual_explainer_overlay = None
+            self._log.append_log(
+                f"ERR: Visual explainer could not be shown: {type(exc).__name__}: {exc}"
+            )
+
+    def _clear_visual_explainer(self):
+        overlay, self._visual_explainer_overlay = self._visual_explainer_overlay, None
+        if overlay is not None:
+            overlay.deleteLater()
+
+    def _hide_visual_explainer(self):
+        overlay, self._visual_explainer_overlay = self._visual_explainer_overlay, None
+        if overlay is not None:
+            overlay.close()
+            overlay.deleteLater()
+
     def _set_screen_agent_active(self, enabled: bool):
         self._screen_agent_active = bool(enabled)
         root = getattr(self, "_hud_root", None) or self.centralWidget()
@@ -2647,6 +2676,7 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
         self._cancel_screen_selection()
+        self._hide_visual_explainer()
         self._computer_control_active = False
         self._set_screen_agent_active(False)
         self._sync_cursor_pip()
