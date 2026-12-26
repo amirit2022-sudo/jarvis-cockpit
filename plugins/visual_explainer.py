@@ -67,25 +67,34 @@ def _normalise_box(box, image_size):
 
 
 def _map_to_desktop(box_px, pointer_px, monitor, pixels_per_unit,
-                    logical_scale=1.0, origin_scale=1.0):
-    """Convert physical screenshot pixels into Qt's logical desktop coordinates."""
-    scale = float(logical_scale or pixels_per_unit or 1.0)
-    if not (0.1 <= scale <= 8.0):
-        scale = 1.0
-    origin_divisor = float(origin_scale or 1.0)
-    if not (0.1 <= origin_divisor <= 8.0):
-        origin_divisor = 1.0
-    left = float(monitor.get("left", 0)) / origin_divisor
-    top = float(monitor.get("top", 0)) / origin_divisor
+                    logical_scale=1.0):
+    """Map screenshot pixels through mouse units into Qt desktop coordinates.
+
+    screenview.capture() measures screenshot pixels per mouse-coordinate unit.
+    On Windows only, screenview.scale_factor() then converts those mouse units
+    into Qt logical coordinates. macOS and Linux monitor coordinates already
+    use the desktop's logical units.
+    """
+    pixel_scale = float(pixels_per_unit or 1.0)
+    if not (0.1 <= pixel_scale <= 8.0):
+        pixel_scale = 1.0
+    qt_scale = float(logical_scale or 1.0)
+    if not (0.1 <= qt_scale <= 8.0):
+        qt_scale = 1.0
+    left = float(monitor.get("left", 0))
+    top = float(monitor.get("top", 0))
     x, y, w, h = box_px
     rect = [
-        round(left + x / scale),
-        round(top + y / scale),
-        max(12, round(w / scale)),
-        max(12, round(h / scale)),
+        round((left + x / pixel_scale) * qt_scale),
+        round((top + y / pixel_scale) * qt_scale),
+        max(12, round((w / pixel_scale) * qt_scale)),
+        max(12, round((h / pixel_scale) * qt_scale)),
     ]
     px, py = pointer_px
-    pointer = [round(left + px / scale), round(top + py / scale)]
+    pointer = [
+        round((left + px / pixel_scale) * qt_scale),
+        round((top + py / pixel_scale) * qt_scale),
+    ]
     return rect, pointer
 
 
@@ -181,11 +190,13 @@ def run(parameters: dict, player=None, session_memory=None) -> str:
             except (TypeError, ValueError, IndexError):
                 pointer_px = (box_px[0] + box_px[2] // 2, box_px[1] + box_px[3] // 2)
 
-            logical_scale = screenview.scale_factor() or pixels_per_unit or 1.0
-            origin_scale = logical_scale if getattr(view, "os_name", "") == "windows" else 1.0
+            logical_scale = (
+                screenview.scale_factor() or 1.0
+                if getattr(view, "os_name", "") == "windows" else 1.0
+            )
             rect, pointer = _map_to_desktop(
                 box_px, pointer_px, monitor, pixels_per_unit,
-                logical_scale=logical_scale, origin_scale=origin_scale
+                logical_scale=logical_scale
             )
             shape = str(result.get("shape") or "rectangle").lower()
             if shape not in {"rectangle", "circle"}:

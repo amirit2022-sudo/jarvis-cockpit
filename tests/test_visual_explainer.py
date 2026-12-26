@@ -29,6 +29,14 @@ class VisualExplainerGeometryTests(unittest.TestCase):
         self.assertEqual(rect, [220, 90, 200, 100])
         self.assertEqual(pointer, [320, 140])
 
+    def test_windows_dpi_scale_applies_after_pixel_to_mouse_conversion(self):
+        rect, pointer = _map_to_desktop(
+            [200, 100, 400, 200], (400, 200),
+            {"left": 120, "top": 40}, 2.0, logical_scale=0.8
+        )
+        self.assertEqual(rect, [176, 72, 160, 80])
+        self.assertEqual(pointer, [256, 112])
+
 
 if __name__ == "__main__":
     unittest.main()
