@@ -33,7 +33,7 @@ import numpy as np
 from scipy.fftpack import dct
 
 DEFAULT_SAMPLE_RATE = 16_000
-DEFAULT_THRESHOLD = 0.72
+DEFAULT_THRESHOLD = 0.60
 UNLOCK_HOLD_S = 1.6
 PRE_ROLL_S = 0.45
 WINDOW_S = 0.65

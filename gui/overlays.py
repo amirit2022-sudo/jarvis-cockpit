@@ -3,8 +3,6 @@
 Split out of ui.py in Mark LVII; behaviour unchanged."""
 from __future__ import annotations
 
-import atexit
-import ctypes
 import json
 import math
 import os
@@ -24,9 +22,9 @@ from PyQt6.QtCore import (
     QUrl, pyqtSignal,
 )
 from PyQt6.QtGui import (
-    QBrush, QColor, QConicalGradient, QCursor, QDragEnterEvent, QDropEvent, QFont,
+    QBrush, QColor, QConicalGradient, QDragEnterEvent, QDropEvent, QFont,
     QFontDatabase, QKeySequence, QLinearGradient, QPainter, QPainterPath,
-    QPen, QPixmap, QRadialGradient, QShortcut, QGuiApplication,
+    QPen, QPixmap, QShortcut, QGuiApplication,
 )
 from PyQt6.QtWidgets import (
     QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
@@ -2555,268 +2553,14 @@ for _cls in (SetupOverlay, CustomizeOverlay, PluginManagerOverlay, ConfirmBanner
     _framed(_cls)
 
 
-_SYSTEM_CURSOR_LOCK = threading.RLock()
-_SYSTEM_CURSOR_HIDDEN = False
-_SYSTEM_CURSOR_RESTORE_REGISTERED = False
-_SYSTEM_CURSOR_IDS = (
-    32512, 32513, 32514, 32515, 32516, 32640, 32641, 32642,
-    32643, 32644, 32645, 32646, 32648, 32649, 32650, 32651,
-)
-
-
-def _windows_user32():
-    return ctypes.WinDLL("user32", use_last_error=True)
-
-
-def _windows_api_error(operation: str) -> OSError:
-    error_code = ctypes.get_last_error()
-    if error_code:
-        return ctypes.WinError(error_code)
-    return OSError(f"{operation} failed without a Windows error code")
-
-
-def _restore_windows_cursors(user32) -> None:
-    user32.SystemParametersInfoW.argtypes = (
-        ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p, ctypes.c_uint,
-    )
-    user32.SystemParametersInfoW.restype = ctypes.c_bool
-    if not user32.SystemParametersInfoW(0x0057, 0, None, 0):
-        raise _windows_api_error("SystemParametersInfoW(SPI_SETCURSORS)")
-
-
-def restore_system_cursor() -> None:
-    """Restore the configured Windows cursor scheme after the overlay closes."""
-    global _SYSTEM_CURSOR_HIDDEN
-    if sys.platform != "win32":
-        return
-    with _SYSTEM_CURSOR_LOCK:
-        if not _SYSTEM_CURSOR_HIDDEN:
-            return
-        _restore_windows_cursors(_windows_user32())
-        _SYSTEM_CURSOR_HIDDEN = False
-
-
-def hide_system_cursor() -> bool:
-    """Hide standard Windows cursors until the screen-control overlay closes."""
-    global _SYSTEM_CURSOR_HIDDEN, _SYSTEM_CURSOR_RESTORE_REGISTERED
-    if sys.platform != "win32":
-        return False
-    with _SYSTEM_CURSOR_LOCK:
-        if _SYSTEM_CURSOR_HIDDEN:
-            return True
-        user32 = _windows_user32()
-        user32.CreateCursor.restype = ctypes.c_void_p
-        user32.CreateCursor.argtypes = (
-            ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int,
-            ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p,
-        )
-        user32.SetSystemCursor.argtypes = (ctypes.c_void_p, ctypes.c_uint)
-        user32.SetSystemCursor.restype = ctypes.c_bool
-        user32.DestroyCursor.argtypes = (ctypes.c_void_p,)
-        user32.DestroyCursor.restype = ctypes.c_bool
-        keep = (ctypes.c_ubyte * 128)(*[0xFF] * 128)
-        paint = (ctypes.c_ubyte * 128)()
-        try:
-            _SYSTEM_CURSOR_HIDDEN = True
-            if not _SYSTEM_CURSOR_RESTORE_REGISTERED:
-                atexit.register(restore_system_cursor)
-                _SYSTEM_CURSOR_RESTORE_REGISTERED = True
-            for cursor_id in _SYSTEM_CURSOR_IDS:
-                blank = user32.CreateCursor(None, 0, 0, 32, 32, keep, paint)
-                if not blank:
-                    raise _windows_api_error("CreateCursor")
-                if not user32.SetSystemCursor(blank, cursor_id):
-                    error = _windows_api_error("SetSystemCursor")
-                    user32.DestroyCursor(blank)
-                    raise error
-            return True
-        except Exception as exc:
-            try:
-                _restore_windows_cursors(user32)
-                _SYSTEM_CURSOR_HIDDEN = False
-            except Exception as restore_exc:
-                raise RuntimeError(
-                    f"could not hide the Windows cursor ({exc}) or restore it ({restore_exc})"
-                ) from restore_exc
-            raise
-
-
-class GlowBorderOverlay(QWidget):
-    """Full-desktop, click-through breathing border."""
-
-    DEPTH = 46
-
-    def __init__(self):
-        super().__init__(None)
-        flags = (Qt.WindowType.FramelessWindowHint | Qt.WindowType.Tool
-                 | Qt.WindowType.WindowStaysOnTopHint
-                 | Qt.WindowType.WindowTransparentForInput
-                 | Qt.WindowType.WindowDoesNotAcceptFocus
-                 | Qt.WindowType.NoDropShadowWindowHint)
-        if sys.platform.startswith("linux"):
-            flags |= Qt.WindowType.BypassWindowManagerHint
-        self.setWindowFlags(flags)
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
-        self.setGeometry(CursorPipOverlay._desktop_rect())
-        self._image = None
-        self._start = time.monotonic()
-        timer = QTimer(self)
-        timer.timeout.connect(self._breathe)
-        timer.start(33)
-
-    def _breathe(self):
-        phase = (time.monotonic() - self._start) % 3.0 / 3.0
-        self.setWindowOpacity(0.72 + 0.28 * abs(2 * phase - 1))
-
-    def _render(self):
-        ratio = self.devicePixelRatioF()
-        image = QPixmap(self.size() * ratio)
-        image.setDevicePixelRatio(ratio)
-        image.fill(Qt.GlobalColor.transparent)
-        rect = QRectF(self.rect())
-        gradient = QConicalGradient(rect.center(), 90)
-        for stop, colour in ((0, QColor(70, 215, 255)),
-                             (0.33, QColor(160, 110, 255)),
-                             (0.66, QColor(70, 215, 255)),
-                             (0.85, QColor(160, 110, 255)),
-                             (1, QColor(70, 215, 255))):
-            gradient.setColorAt(stop, colour)
-        painter = QPainter(image)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        for i in range(self.DEPTH):
-            painter.setOpacity(0.85 * (1 - i / self.DEPTH) ** 2.6)
-            painter.setPen(QPen(gradient, 1.6))
-            inset = i + 0.5
-            painter.drawRoundedRect(
-                rect.adjusted(inset, inset, -inset, -inset), 18, 18,
-            )
-        painter.end()
-        return image
-
-    def resizeEvent(self, event):
-        self._image = None
-        super().resizeEvent(event)
-
-    def paintEvent(self, _event):
-        if self._image is None:
-            self._image = self._render()
-        QPainter(self).drawPixmap(0, 0, self._image)
-
-
-class CursorPipOverlay(QWidget):
-    """Small click-through black cursor with glow and click ripple."""
-
-    SIZE = 120
-    GLOW_S = 0.24
-
-    def __init__(self):
-        super().__init__(None)
-        flags = (Qt.WindowType.FramelessWindowHint | Qt.WindowType.Tool
-                 | Qt.WindowType.WindowStaysOnTopHint
-                 | Qt.WindowType.WindowTransparentForInput
-                 | Qt.WindowType.WindowDoesNotAcceptFocus
-                 | Qt.WindowType.NoDropShadowWindowHint)
-        if sys.platform.startswith("linux"):
-            flags |= Qt.WindowType.BypassWindowManagerHint
-        self.setWindowFlags(flags)
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
-        self.resize(self.SIZE, self.SIZE)
-        self._last_pos = None
-        self._glow_until = 0.0
-        self._ripple_at = 0.0
-        self._ripple_colour = QColor(70, 215, 255)
-        self._custom_pointer_visible = True
-        self._ticks = 0
-        pos = QCursor.pos()
-        self.move(pos.x() - self.SIZE // 2, pos.y() - self.SIZE // 2)
-        self._timer = QTimer(self)
-        self._timer.setTimerType(Qt.TimerType.PreciseTimer)
-        self._timer.timeout.connect(self._follow)
-        self._timer.start(8)
-
-    @staticmethod
-    def _desktop_rect():
-        screens = QGuiApplication.screens()
-        if not screens:
-            return QRect(0, 0, 1, 1)
-        area = screens[0].geometry()
-        for screen in screens[1:]:
-            area = area.united(screen.geometry())
-        return area
-
-    def set_custom_pointer_visible(self, visible: bool) -> None:
-        self._custom_pointer_visible = bool(visible)
-        self.update()
-
-    def show_click(self, button: str) -> None:
-        self._ripple_at = time.monotonic()
-        self._ripple_colour = (QColor(160, 110, 255) if button == "right"
-                               else QColor(70, 215, 255))
-        self.update()
-
-    def _follow(self):
-        pos = QCursor.pos()
-        now = time.monotonic()
-        moved = pos != self._last_pos
-        if moved:
-            self._last_pos = pos
-            self._glow_until = now + self.GLOW_S
-            self.move(pos.x() - self.SIZE // 2, pos.y() - self.SIZE // 2)
-        self._ticks += 1
-        if self._ticks % 25 == 0:
-            self.raise_()
-        if moved or now - self._ripple_at < 0.45:
-            self.update()
-
-    def paintEvent(self, _event):
-        now = time.monotonic()
-        tip = QPointF(self.SIZE / 2, self.SIZE / 2)
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setPen(Qt.PenStyle.NoPen)
-        remaining = max(0.0, min(1.0, (self._glow_until - now) / self.GLOW_S))
-        if remaining:
-            glow = QRadialGradient(QPointF(tip.x() + 8, tip.y() + 12), 21)
-            glow.setColorAt(0.0, QColor(25, 137, 255, int(105 * remaining)))
-            glow.setColorAt(0.55, QColor(25, 137, 255, int(42 * remaining)))
-            glow.setColorAt(1.0, QColor(25, 137, 255, 0))
-            p.setBrush(glow)
-            p.drawEllipse(QRectF(tip.x() - 13, tip.y() - 9, 42, 42))
-
-        age = (now - self._ripple_at) / 0.4
-        if self._ripple_at and age < 1:
-            colour = QColor(self._ripple_colour)
-            colour.setAlphaF(max(0.0, 1 - age))
-            p.setPen(QPen(colour, 3 * (1 - age) + 0.5))
-            p.setBrush(Qt.BrushStyle.NoBrush)
-            radius = 6 + 40 * (1 - (1 - age) ** 3)
-            p.drawEllipse(tip, radius, radius)
-
-        if self._custom_pointer_visible:
-            arrow = QPainterPath(tip)
-            arrow.lineTo(tip.x() + 27, tip.y() + 11)
-            arrow.quadTo(tip.x() + 31, tip.y() + 13,
-                         tip.x() + 27, tip.y() + 15)
-            arrow.lineTo(tip.x() + 17, tip.y() + 18)
-            arrow.lineTo(tip.x() + 13, tip.y() + 28)
-            arrow.quadTo(tip.x() + 11, tip.y() + 32,
-                         tip.x() + 9, tip.y() + 28)
-            arrow.closeSubpath()
-            for width, alpha in ((18, 14), (13, 24), (9, 40), (6, 70), (4, 120)):
-                glow = QColor(70, 215, 255)
-                glow.setAlpha(alpha)
-                pen = QPen(glow, width)
-                pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-                p.strokePath(arrow, pen)
-            p.fillPath(arrow, QColor(8, 9, 14))
-            outline = QPen(QColor(235, 245, 255), 1.4)
-            outline.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-            p.strokePath(arrow, outline)
-        p.end()
+def _desktop_rect():
+    screens = QGuiApplication.screens()
+    if not screens:
+        return QRect(0, 0, 1, 1)
+    area = screens[0].geometry()
+    for screen in screens[1:]:
+        area = area.united(screen.geometry())
+    return area
 
 
 class LassoSelectOverlay(QWidget):
@@ -2830,7 +2574,7 @@ class LassoSelectOverlay(QWidget):
                  | Qt.WindowType.WindowStaysOnTopHint)
         self.setWindowFlags(flags)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.setGeometry(CursorPipOverlay._desktop_rect())
+        self.setGeometry(_desktop_rect())
         self.setCursor(Qt.CursorShape.CrossCursor)
         self._drawing = False
         self._points: list[QPoint] = []

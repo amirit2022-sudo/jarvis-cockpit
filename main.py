@@ -121,7 +121,7 @@ LIVE_MODEL          = "models/gemini-3.1-flash-live-preview"
 CHANNELS            = 1
 SEND_SAMPLE_RATE    = 16000 
 RECEIVE_SAMPLE_RATE = 24000
-CHUNK_SIZE          = 256
+CHUNK_SIZE          = 1024
 
 # RMS below which 16-bit PCM is treated as room silence; above _LEVEL_FULL it
 # reads as a full-height waveform. Tuned so ordinary speech lands mid-range and
@@ -129,14 +129,6 @@ CHUNK_SIZE          = 256
 _LEVEL_FLOOR = 60.0
 _LEVEL_FULL  = 2600.0
 _SCREEN_WATCH_INTERVAL = 0.35
-
-
-def _boost_mic_pcm(samples, gain: float = 1.6):
-    """Apply clean software mic gain with hard-clip protection (int16 PCM)."""
-    if gain <= 1.01:
-        return samples
-    boosted = np.asarray(samples, dtype=np.float32) * float(gain)
-    return np.clip(boosted, -32768.0, 32767.0).astype(np.int16)
 
 
 def _pcm_level(samples) -> float:
@@ -2273,37 +2265,7 @@ class JarvisLive:
             # the echo of what we are playing right now", sustained long enough
             # that a cough or a keystroke cannot trigger it.
             if jarvis_speaking:
-                # Don't stream the mic over the answer. Detect sustained user
-                # speech locally against the playback reference instead, so
-                # "hold on", "stop", or any spoken interruption works while
-                # the user is in another app and without a click.
-                if self._barge_in_enabled:
-                    try:
-                        warmup_threshold = {
-                            "sensitive": 0.18,
-                            "normal": 0.26,
-                            "cautious": 0.38,
-                        }.get(self._barge_in_sensitivity, 0.26)
-                        is_user = self._echo.is_user_speech(
-                            indata, SEND_SAMPLE_RATE, _pcm_level(indata),
-                            warmup_threshold=warmup_threshold,
-                        )
-                        if is_user:
-                            self._barge_in_blocks += 1
-                        else:
-                            self._barge_in_blocks = 0
-                        required_blocks = self._echo.required_blocks
-                        if self._barge_in_sensitivity == "sensitive":
-                            required_blocks = max(2, required_blocks - 1)
-                        elif self._barge_in_sensitivity == "cautious":
-                            required_blocks += 3
-                        if (self._barge_in_blocks >= required_blocks
-                                and not self._barge_in_pending):
-                            self._barge_in_pending = True
-                            self._barge_in_blocks = 0
-                            loop.call_soon_threadsafe(self.interrupt)
-                    except Exception:
-                        self._barge_in_blocks = 0
+                # Extracted from FatihMakes/Mark-LVIII: nothing is streamed while JARVIS talks.
                 return
 
             # ── Echo tail ────────────────────────────────────────────────────
@@ -2331,24 +2293,16 @@ class JarvisLive:
                 return
             
             if not self.ui.muted and not self._phone_active:
-                boosted = _boost_mic_pcm(indata, getattr(self, "_mic_gain", 1.6))
-                if self._voice_gate.enabled:
-                    chunks = self._voice_gate.filter_chunk(boosted, SEND_SAMPLE_RATE)
-                    if not chunks:
-                        return
-                else:
-                    chunks = [boosted.tobytes()]
-                self._voice_tone.observe(boosted)
-                for chunk in chunks:
-                    loop.call_soon_threadsafe(
-                        self.out_queue.put_nowait,
-                        {"data": chunk, "mime_type": "audio/pcm"}
-                    )
+                data = indata.tobytes()
+                loop.call_soon_threadsafe(
+                    self.out_queue.put_nowait,
+                    {"data": data, "mime_type": "audio/pcm"}
+                )
                 # Feed the live mic level to the HUD so the waveform reacts to
                 # the user's actual voice while listening. Purely cosmetic — any
                 # failure here must never disturb the mic.
                 try:
-                    self.ui.set_audio_level(_pcm_level(boosted))
+                    self.ui.set_audio_level(_pcm_level(indata))
                 except Exception:
                     pass
 

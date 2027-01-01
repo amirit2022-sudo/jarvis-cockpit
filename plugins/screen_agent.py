@@ -822,12 +822,12 @@ def _act(action: dict, view, screenact, monitor: dict, scale: float, player=None
         if not element.interactable:
             from core.screenact import Act
             return Act(ok=False, action="click", error="the screen reader did not identify that as an enabled interactive control")
-        on_click = getattr(player, "cursor_clicked", None)
         return screenact.click(
             element,
             button="right" if kind == "right_click" else "left",
             clicks=2 if kind == "double_click" else 1,
-            on_click=on_click if callable(on_click) else None,
+            speed=action.get("speed"),
+            arc=bool(action.get("arc", False)),
         )
     if kind == "type":
         editable_field = element.role in {"edit", "combobox"}
@@ -866,14 +866,20 @@ def _act(action: dict, view, screenact, monitor: dict, scale: float, player=None
         return screenact.drag(start, end)
     if kind in ("hover", "glide"):
         if element is not None:
-            return screenact.hover(element)
+            return screenact.hover(
+                element, speed=action.get("speed"),
+                arc=bool(action.get("arc", False)),
+            )
         if action.get("x") is not None and action.get("y") is not None:
             try:
                 from core.screenact import Point
                 x = int(monitor.get("left", 0) + float(action.get("x")) / scale)
                 y = int(monitor.get("top", 0) + float(action.get("y")) / scale)
                 label = " ".join(str(action.get("target") or "visual target").split())[:70]
-                return screenact.hover(Point(x, y, origin="vision", label=label))
+                return screenact.hover(
+                    Point(x, y, origin="vision", label=label),
+                    speed=action.get("speed"), arc=bool(action.get("arc", False)),
+                )
             except Exception as exc:
                 from core.screenact import Act
                 return Act(ok=False, action=kind, error=f"invalid screenshot coordinate: {exc}")
@@ -887,11 +893,11 @@ def _act(action: dict, view, screenact, monitor: dict, scale: float, player=None
             label = " ".join(str(action.get("target") or "visual target").split())[:70]
             btn = str(action.get("button") or "left").strip().lower()
             clicks = max(1, min(3, int(action.get("clicks") or 1)))
-            on_click = getattr(player, "cursor_clicked", None)
             return screenact.click(
                 Point(x, y, origin="vision", label=label),
                 button=btn, clicks=clicks,
-                on_click=on_click if callable(on_click) else None,
+                speed=action.get("speed"),
+                arc=bool(action.get("arc", False)),
             )
         except Exception as exc:
             from core.screenact import Act

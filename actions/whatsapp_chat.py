@@ -144,11 +144,7 @@ def _fast_send(contact: str, message: str, player=None) -> str | None:
             unique = {(el.left, el.top, el.width, el.height): el for el in results}
             if len(unique) != 1:
                 return None
-            on_click = getattr(player, "cursor_clicked", None)
-            opened = screenact.click(
-                next(iter(unique.values())),
-                on_click=on_click if callable(on_click) else None,
-            )
+            opened = screenact.click(next(iter(unique.values())))
             if not opened.ok:
                 return None
             time.sleep(0.12)
@@ -178,11 +174,7 @@ def _fast_send(contact: str, message: str, player=None) -> str | None:
                         and el.top >= top + height * 0.65
                         and "send" in fold(el.name or el.value)]
         if len(send_buttons) == 1:
-            on_click = getattr(player, "cursor_clicked", None)
-            sent = screenact.click(
-                send_buttons[0],
-                on_click=on_click if callable(on_click) else None,
-            )
+            sent = screenact.click(send_buttons[0])
         else:
             sent = screenact.press("enter")
         if not sent.ok:

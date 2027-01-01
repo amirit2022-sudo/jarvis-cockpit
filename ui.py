@@ -338,12 +338,8 @@ class JarvisUI:
         self._win._computer_control_sig.emit(bool(enabled))
 
     def set_screen_agent_active(self, enabled: bool):
-        """Show or hide JARVIS's click-through cursor pip on the Qt thread."""
+        """Update the screen-agent state on the Qt thread."""
         self._win._screen_agent_sig.emit(bool(enabled))
-
-    def cursor_clicked(self, button: str) -> None:
-        """Thread-safe click ripple for desktop actions."""
-        self._win._cursor_click_sig.emit(str(button or "left")[:12])
 
     def request_screen_selection(self, callback) -> None:
         """Ask the user to lasso a screen area; callback receives points or None."""
@@ -363,6 +359,27 @@ class JarvisUI:
     def show_content(self, title: str, text: str):
         """Thread-safe: display content in the panel below the HUD."""
         self._win._content_sig.emit(title[:48], text[:20000])
+
+    def show_visual_pointer(self, markers: list, active_index: int = 0) -> None:
+        """Thread-safe: highlight UI elements/steps on the transparent overlay."""
+        self._win._ve_pointer_sig.emit(list(markers or []), int(active_index))
+
+    def clear_visual_pointer(self) -> None:
+        """Thread-safe: hide the transparent Visual Pointer overlay."""
+        self._win._ve_clear_sig.emit()
+
+    def show_explanation_card(self, card: dict, *, walkthrough: bool = False,
+                              on_walkthrough_action=None, on_followup=None,
+                              on_regenerate=None) -> None:
+        """Thread-safe: show or update the floating Explanation Card."""
+        self._win._ve_card_sig.emit(
+            dict(card or {}), bool(walkthrough),
+            on_walkthrough_action, on_followup, on_regenerate,
+        )
+
+    def close_explanation_card(self) -> None:
+        """Thread-safe: hide the floating Explanation Card."""
+        self._win._ve_card_close_sig.emit()
 
     def show_writing_log(self, prompt: str, record: bool = True) -> None:
         """Show the large central writing view for this conversation turn."""

@@ -10,11 +10,10 @@ during that gap is how an assistant hears its own last sentence and answers
 itself. This module lets the tail drop our own voice while still passing a user
 who replies instantly, instead of blanket-muting.
 
-Interrupting mid-sentence by voice is also enabled: while the assistant speaks,
-the microphone blocks are compared with recent playback and sustained distinct
-speech is treated as a barge-in. Room acoustics still affect how quickly speech
-can be separated from echo, so the classifier requires longer evidence in noisy
-or reverberant setups.
+Interrupting mid-sentence by voice is the other thing it can do, and everything
+needed for it is here and tested — but it depends on the listener's room, so it
+stays switched off until it can be tried on real hardware. See the note in
+`_listen_audio` for how little it takes to turn back on.
 
 The problem with a level test
 -----------------------------
@@ -60,7 +59,7 @@ import numpy as np
 _BAND_EDGES = (200, 400, 700, 1100, 1700, 2600, 3800, 5200, 7000)
 
 _HISTORY_S = 1.5      # how far back an echo could plausibly have been played
-_MIN_LEVEL = 0.025    # high hearing sensitivity so quiet voices register quickly
+_MIN_LEVEL = 0.06     # below this the mic is room noise; nothing to decide
 
 # The threshold is not a tuned constant. It is placed just above essentially ALL
 # the echo this particular room has been seen to produce. Residuals measured on
@@ -76,7 +75,7 @@ _MIN_LEVEL = 0.025    # high hearing sensitivity so quiet voices register quickl
 # quiet setup even a voice whose formants sit close to ours stands clear of the
 # echo, and in a bad one nothing reliably does. The right response to the last
 # row is to say so — not to interrupt at random.
-_MIN_USER = 0.13      # never call anything below this a voice
+_MIN_USER = 0.15      # never call anything below this a voice
 _HEAD_Q = 97          # percentile of observed echo the threshold must clear
 _HEAD_MULT = 1.15     # ...with this much headroom above it
 
@@ -85,12 +84,12 @@ _HEAD_MULT = 1.15     # ...with this much headroom above it
 # so a level test can never be passed. Time can: echo wobbles around its median
 # while a person talking holds above it, so such rooms hold the evidence longer.
 _UNRELIABLE_FLOOR = 0.22
-_BLOCKS_NORMAL = 4    # ~64 ms of sustained evidence at 256-sample mic blocks
-_BLOCKS_NOISY = 10     # ~160 ms when the room is reverberant
+_BLOCKS_NORMAL = 5    # ~320 ms of sustained evidence
+_BLOCKS_NOISY = 12    # ~770 ms when the room is this hard
 
 _FLOOR_WINDOW = 60    # blocks kept to characterise the room's echo
 _FLOOR_Q = 35         # percentile taken as "typical echo here"
-_WARMUP = 10          # blocks (~0.32 s) of listening before judging anyone
+_WARMUP = 16          # blocks (~1 s) of listening before judging anyone
 _RELEARN_RUN = 28     # a 'voice' lasting this long means the room changed
 
 
@@ -193,14 +192,8 @@ class EchoGuard:
             pass          # never let bookkeeping disturb playback
 
     def is_user_speech(self, pcm, sr: int, level: float,
-                       when: float | None = None,
-                       warmup_threshold: float | None = None) -> bool:
-        """True if this microphone block is a different voice, not our echo.
-
-        A caller handling an explicit interruption may provide a provisional
-        threshold so a short spoken command can be recognized while the room's
-        echo profile is still warming up.
-        """
+                       when: float | None = None) -> bool:
+        """True if this microphone block is a different voice, not our echo."""
         try:
             if level < _MIN_LEVEL:
                 # We are playing and the microphone hears nothing back:
@@ -262,9 +255,6 @@ class EchoGuard:
             warming = len(self._residuals) < _WARMUP
             thr = self.threshold
             speech = (not warming) and best_res >= thr
-            if warming and warmup_threshold is not None:
-                speech = best_res >= max(
-                    _MIN_USER, min(1.0, float(warmup_threshold)))
 
             if speech:
                 self._run += 1

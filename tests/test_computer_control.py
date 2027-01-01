@@ -15,7 +15,7 @@ class ComputerControlTests(unittest.TestCase):
         actions = properties["action"]["description"]
         expected_actions = (
             "screen_click", "drag", "left_click", "right_click", "double_click",
-            "glide", "hover", "scroll", "stop_glide",
+            "glide", "hover", "scroll", "stop_glide", "cursor_tour",
         )
         for expected in expected_actions:
             self.assertIn(expected, actions)
@@ -23,6 +23,9 @@ class ComputerControlTests(unittest.TestCase):
         self.assertIn("clear_first", properties)
         self.assertIn("duration", properties)
         self.assertIn("speed", properties)
+        self.assertIn("window_point", properties)
+        self.assertIn("points", properties)
+        self.assertIn("arc", properties)
 
     def test_system_control_routes_app_specific_ui_to_computer_control(self):
         record = _validate(computer_settings, "computer_settings.py")
@@ -62,23 +65,50 @@ class ComputerControlTests(unittest.TestCase):
         self.assertEqual(mock_glide.call_args.kwargs["speed"], "smooth")
         self.assertEqual(mock_glide.call_args.kwargs["duration"], 0.5)
 
-    def test_click_forwards_click_ripple_to_player(self):
-        class Player:
-            def __init__(self):
-                self.buttons = []
-
-            def cursor_clicked(self, button):
-                self.buttons.append(button)
-
-        player = Player()
+    def test_window_point_click_uses_glide_and_arc_options(self):
+        target = object()
         with patch.object(computer_control, "_require_pyautogui"), \
+                patch.object(computer_control, "_window_point_from_spec",
+                             return_value=target), \
                 patch("core.screenact.click",
                       return_value=Act(ok=True, action="click")) as mock_click:
-            result = computer_control._click(100, 200, player=player)
+            result = computer_control._click(
+                button="left", window_point="50%,50%",
+                speed="super_fast", arc=True)
 
         self.assertIn("click", result)
-        mock_click.call_args.kwargs["on_click"]("left")
-        self.assertEqual(player.buttons, ["left"])
+        mock_click.assert_called_once_with(
+            target, button="left", clicks=1, speed="super_fast", arc=True)
+
+    def test_cursor_tour_glides_through_points_and_returns_without_clicking(self):
+        from core.screenact import WindowPoint
+
+        window = dict(window_pid=42, window_handle=99, window_title="Notes")
+        targets = [
+            WindowPoint(100, 100, **window),
+            WindowPoint(200, 200, **window),
+        ]
+        pointer = type("Pointer", (), {"position": lambda self: (10, 20)})()
+        with patch.object(computer_control, "_require_pyautogui"), \
+                patch.object(computer_control, "pyautogui", pointer), \
+                patch.object(computer_control, "_window_point_from_spec",
+                             side_effect=targets), \
+                patch("core.screenact.glide",
+                      return_value=Act(ok=True, action="glide")) as mock_glide, \
+                patch.object(computer_control.time, "sleep"):
+            result = computer_control._cursor_tour(
+                "50%,10%;75%,50%", speed="super_fast", arc=True,
+                return_to_start=True)
+
+        self.assertIn("2 points; no clicks", result)
+        self.assertEqual(mock_glide.call_count, 3)
+        self.assertEqual(mock_glide.call_args_list[0].args[0], targets[0])
+        self.assertEqual(mock_glide.call_args_list[1].args[0], targets[1])
+        self.assertEqual(mock_glide.call_args_list[2].args[0].x, 10)
+        self.assertEqual(mock_glide.call_args_list[2].args[0].y, 20)
+        self.assertTrue(all(call.kwargs["speed"] == "super_fast"
+                            and call.kwargs["arc"] is True
+                            for call in mock_glide.call_args_list))
 
     def test_drag_routes_through_screenact_and_checks_coordinates(self):
         with patch.object(computer_control, "_require_pyautogui"):

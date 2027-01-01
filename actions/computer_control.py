@@ -213,22 +213,37 @@ def _smart_type(text: str, clear_first: bool = True) -> str:
                          clear_first=bool(clear_first)))
 
 
+def _window_point_from_spec(spec, label="foreground-window target"):
+    from core.screenact import foreground_window_point
+    coords = str(spec).split(",")
+    if len(coords) != 2:
+        raise ValueError("use x,y such as 50%,50% or 200,80")
+    return foreground_window_point(coords[0], coords[1], label=label)
+
+
 def _click(x=None, y=None, button: str = "left", clicks: int = 1,
-           player=None) -> str:
+           speed=None, arc: bool = False, window_point=None) -> str:
     _require_pyautogui()
     from core.screenact import Point, click as screen_click
-    if x is None and y is None:
+    if window_point is not None:
+        if x is not None or y is not None:
+            return "Use either window_point or x and y, not both."
+        try:
+            target = _window_point_from_spec(window_point)
+        except Exception as exc:
+            return f"Could not resolve window_point: {exc}"
+    elif x is None and y is None:
         x, y = pyautogui.position()
         origin = "user"
     elif x is None or y is None:
         return "Click needs both x and y coordinates."
     else:
         x, y, origin = int(x), int(y), "vision"
-    on_click = getattr(player, "cursor_clicked", None)
-    result = screen_click(Point(int(x), int(y), origin=origin,
-                                label="computer-control target"),
-                          button=button, clicks=clicks,
-                          on_click=on_click if callable(on_click) else None)
+    if window_point is None:
+        target = Point(int(x), int(y), origin=origin,
+                       label="computer-control target")
+    result = screen_click(target, button=button, clicks=clicks,
+                          speed=speed, arc=arc)
     return str(result)
 
 
@@ -258,14 +273,24 @@ def _scroll(direction: str = "down", amount: int = 3, x=None, y=None,
     return str(result)
 
 
-def _move(x=None, y=None, duration=None, speed=None) -> str:
+def _move(x=None, y=None, duration=None, speed=None, arc=False,
+          window_point=None) -> str:
     _require_pyautogui()
-    if x is None or y is None:
-        return "Move/glide needs both x and y coordinates."
     from core.screenact import Point, glide
-    result = glide(Point(int(x), int(y), origin="vision",
-                         label="requested pointer position"),
-                   duration=duration, speed=speed)
+    if window_point is not None:
+        if x is not None or y is not None:
+            return "Use either window_point or x and y, not both."
+        try:
+            target = _window_point_from_spec(
+                window_point, label="foreground-window pointer target")
+        except Exception as exc:
+            return f"Could not resolve window_point: {exc}"
+    elif x is None or y is None:
+        return "Move/glide needs both x and y coordinates."
+    else:
+        target = Point(int(x), int(y), origin="vision",
+                       label="requested pointer position")
+    result = glide(target, duration=duration, speed=speed, arc=arc)
     return str(result)
 
 
@@ -730,6 +755,47 @@ def _screen_find(description: str) -> tuple[int, int] | None:
 
     return None
 
+
+def _cursor_tour(points=None, duration=None, speed=None, arc=False,
+                 return_to_start=False) -> str:
+    _require_pyautogui()
+    from core.screenact import Point, glide
+
+    if points is None or not str(points).strip():
+        specs = ["50%,5%", "25%,35%", "75%,50%", "50%,75%"]
+    else:
+        specs = [item.strip() for item in str(points).split(";") if item.strip()]
+    if not specs:
+        return "Cursor tour needs at least one window point."
+    if len(specs) > 32:
+        return "Cursor tour is limited to 32 points."
+
+    try:
+        targets = [_window_point_from_spec(spec, "cursor tour point")
+                   for spec in specs]
+    except Exception as exc:
+        return f"Could not resolve cursor tour points: {exc}"
+    first_window = targets[0]
+    if any((target.window_pid, target.window_handle, target.window_title)
+           != (first_window.window_pid, first_window.window_handle,
+               first_window.window_title) for target in targets[1:]):
+        return "The foreground window changed while preparing the cursor tour."
+
+    start = tuple(int(value) for value in pyautogui.position())
+    for index, target in enumerate(targets):
+        result = glide(target, duration=duration, speed=speed, arc=bool(arc))
+        if not result.ok:
+            return str(result)
+        if index < len(targets) - 1:
+            time.sleep(0.15)
+    if return_to_start:
+        result = glide(Point(*start, origin="user", label="starting cursor position"),
+                       duration=duration, speed=speed, arc=bool(arc))
+        if not result.ok:
+            return str(result)
+    return f"Cursor tour completed ({len(targets)} points; no clicks)."
+
+
 def computer_control(
     parameters: dict,
     response=None,
@@ -743,8 +809,12 @@ def computer_control(
       action        : (required) one of the actions listed below
       text          : text to type or paste
       x, y          : screen coordinates
+      window_point  : x,y offset or percentage from foreground window top-left
       duration      : optional glide or scroll duration in seconds
       speed         : optional glide profile: smooth, fast, or super_fast
+      arc           : swoop along an arc instead of the normal wrist-like path
+      points        : semicolon-separated window-relative points for cursor_tour
+      return_to_start : return to original cursor position after cursor_tour
       button        : 'left' | 'right' (default: left)
       keys          : hotkey string, e.g. 'ctrl+c'
       key           : single key name, e.g. 'enter'
@@ -765,6 +835,7 @@ def computer_control(
       double_click  — double left click
       right_click   — right click
       move          — move mouse
+      cursor_tour   — tour the foreground window without clicking
       drag          — click-drag between two points
       stop_glide    — cancel an active cursor glide or smooth scroll
       hotkey        — key combination
@@ -817,32 +888,53 @@ def computer_control(
                 params.get("y"),
                 str(params.get("button") or "left"),
                 max(1, int(params.get("clicks") or 1)),
-                player=player,
+                speed=params.get("speed"),
+                arc=bool(params.get("arc", False)),
+                window_point=params.get("window_point"),
             )
 
         if action == "double_click":
             _invalidate_view_cache()
-            return _click(params.get("x"), params.get("y"), "left", 2, player=player)
+            return _click(
+                params.get("x"), params.get("y"), "left", 2,
+                speed=params.get("speed"), arc=bool(params.get("arc", False)),
+                window_point=params.get("window_point"),
+            )
 
         if action == "right_click":
             _invalidate_view_cache()
-            return _click(params.get("x"), params.get("y"), "right", 1, player=player)
+            return _click(
+                params.get("x"), params.get("y"), "right", 1,
+                speed=params.get("speed"), arc=bool(params.get("arc", False)),
+                window_point=params.get("window_point"),
+            )
 
         if action in ("move", "glide", "hover"):
             desc = str(params.get("description") or "").strip()
-            if desc and params.get("x") is None and params.get("y") is None:
+            if (desc and params.get("x") is None and params.get("y") is None
+                    and params.get("window_point") is None):
                 coords = _screen_find(desc)
                 if not coords:
                     return f"Element not found on screen: '{desc}'"
                 return _move(coords[0], coords[1], params.get("duration"),
-                             params.get("speed"))
+                             params.get("speed"), params.get("arc", False))
             return _move(params.get("x"), params.get("y"), params.get("duration"),
-                         params.get("speed"))
+                         params.get("speed"), params.get("arc", False),
+                         params.get("window_point"))
 
         if action == "stop_glide":
             from core.screenact import stop_glide
             return ("Cursor motion stopped." if stop_glide()
                     else "There is no active cursor motion to stop.")
+
+        if action == "cursor_tour":
+            return _cursor_tour(
+                points=params.get("points"),
+                duration=params.get("duration"),
+                speed=params.get("speed"),
+                arc=params.get("arc", False),
+                return_to_start=params.get("return_to_start", False),
+            )
 
         if action == "drag":
             return _drag(
@@ -896,7 +988,8 @@ def computer_control(
                     y=coords[1],
                     button=str(params.get("button") or "left"),
                     clicks=max(1, int(params.get("clicks") or 1)),
-                    player=player,
+                    speed=params.get("speed"),
+                    arc=bool(params.get("arc", False)),
                 )
             return f"Element not found on screen: '{desc}'"
 
@@ -951,10 +1044,18 @@ TOOL = {
         "element can be found. "
         "Use action='screen_click' (with 'description', and optional 'button'/'clicks') "
         "to smoothly glide to a named button or control and click it. "
-        "Use action='glide' or 'hover' (with 'description' or 'x'/'y') when the "
+        "Use action='glide' or 'hover' (with 'description', 'x'/'y', or "
+        "'window_point') when the "
         "user asks to move or go to a spot without clicking. The optional "
         "'speed' is smooth, fast, or super_fast; 'insane' remains an alias for "
-        "super_fast. 'duration' overrides its timing. "
+        "super_fast (the default). 'duration' overrides its timing up to "
+        "a 3-second maximum. "
+        "Use 'window_point' as 'x,y' pixels or percentages from the active "
+        "window's top-left (for example '50%,50%'). Use action='cursor_tour' "
+        "to glide through sample points in the foreground window without "
+        "clicking; 'points' accepts semicolon-separated x,y pairs and "
+        "'return_to_start' restores the initial cursor position. 'arc' chooses "
+        "the swooping path. "
         "Use this for app-specific UI actions not covered by a dedicated tool. "
         "For Word, Excel, PowerPoint, Outlook, and Teams, inspect the active app, "
         "use its visible ribbon/search/navigation, make only the requested edits, "
@@ -984,7 +1085,7 @@ TOOL = {
         "properties": {
             "action": {
                 "type": "STRING",
-                "description": "type | smart_type | click | left_click | double_click | right_click | drag | hotkey | press | scroll | move | glide | hover | stop_glide | copy | paste | screenshot | wait | clear_field | focus_window | close_app | screen_find | screen_click | random_data | user_data"
+                "description": "type | smart_type | click | left_click | double_click | right_click | drag | hotkey | press | scroll | move | glide | hover | cursor_tour | stop_glide | copy | paste | screenshot | wait | clear_field | focus_window | close_app | screen_find | screen_click | random_data | user_data"
             },
             "app_name": {
                 "type": "STRING",
@@ -1018,13 +1119,29 @@ TOOL = {
                 "type": "INTEGER",
                 "description": "Y coordinate (for click/move/glide/hover, or optional container target for scroll)"
             },
+            "window_point": {
+                "type": "STRING",
+                "description": "Foreground-window-relative x,y pixel offsets or percentages (e.g. 200,80 or 50%,50%) for click/move/glide/hover"
+            },
+            "points": {
+                "type": "STRING",
+                "description": "For cursor_tour: semicolon-separated foreground-window points such as 50%,5%;25%,35%;75%,50%;50%,75%"
+            },
+            "return_to_start": {
+                "type": "BOOLEAN",
+                "description": "For cursor_tour, move the cursor back to its original position afterward"
+            },
+            "arc": {
+                "type": "BOOLEAN",
+                "description": "Use the swooping arc glide instead of the normal wrist-like path"
+            },
             "duration": {
                 "type": "NUMBER",
-                "description": "Optional positive glide/scroll duration in seconds; values are clamped to 0.05-5"
+                "description": "Optional positive glide/scroll duration in seconds; glide is capped at 3 seconds"
             },
             "speed": {
                 "type": "STRING",
-                "description": "Optional glide profile for move/glide/hover: smooth | fast | super_fast (default: fast; insane is an alias)"
+                "description": "Optional glide profile for move/glide/hover: super_fast (default) | fast | smooth (insane is an alias for super_fast)"
             },
             "button": {
                 "type": "STRING",

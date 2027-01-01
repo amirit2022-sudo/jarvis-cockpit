@@ -85,10 +85,6 @@ from gui.overlays import (
     PluginSettingsOverlay,
     RemoteKeyOverlay,
     SetupOverlay,
-    CursorPipOverlay,
-    GlowBorderOverlay,
-    hide_system_cursor,
-    restore_system_cursor,
     LassoSelectOverlay,
 )
 from gui.providers_panel import (
@@ -115,11 +111,15 @@ class MainWindow(QMainWindow):
     _screen_watch_sig = pyqtSignal(bool)
     _computer_control_sig = pyqtSignal(bool)
     _screen_agent_sig = pyqtSignal(bool)
-    _cursor_click_sig = pyqtSignal(str)
     _screen_select_sig = pyqtSignal(object)
     _screen_select_cancel_sig = pyqtSignal()
     _screen_ask_hotkey_sig = pyqtSignal()
     _content_sig    = pyqtSignal(str, str)   # (title, text) — thread-safe content display
+    _ve_pointer_sig = pyqtSignal(object, int)
+    _ve_clear_sig   = pyqtSignal()
+    _ve_card_sig    = pyqtSignal(object, bool, object, object, object)
+    _ve_card_close_sig = pyqtSignal()
+    _ve_hotkey_sig  = pyqtSignal()
     _writing_show_sig = pyqtSignal(str, bool)  # prompt, record turn — central writing view
     _writing_answer_sig = pyqtSignal(str, bool)  # text, complete — central writing view
     _writing_close_sig = pyqtSignal()
@@ -152,8 +152,6 @@ class MainWindow(QMainWindow):
     def __init__(self, face_path: str):
         super().__init__()
         self._face_path = face_path
-        self._cursor_pip: CursorPipOverlay | None = None
-        self._cursor_border: GlowBorderOverlay | None = None
         self._screen_agent_active = False
         self._computer_control_active = False
         self._lasso_overlay: LassoSelectOverlay | None = None
@@ -464,13 +462,22 @@ class MainWindow(QMainWindow):
         self._screen_watch_sig.connect(self._apply_screen_watch_status)
         self._computer_control_sig.connect(self._apply_computer_control_mode)
         self._screen_agent_sig.connect(self._set_screen_agent_active)
-        self._cursor_click_sig.connect(self._show_cursor_click)
         self._screen_select_sig.connect(self._show_screen_selection)
         self._screen_select_cancel_sig.connect(self._cancel_screen_selection)
         self._screen_ask_hotkey_sig.connect(self._send_screen_ask_hotkey)
         from memory.config_manager import get_computer_control_enabled
         self._apply_computer_control_mode(get_computer_control_enabled(), reconnect=False)
         self._content_sig.connect(self._show_content)
+        self._ve_pointer_sig.connect(self._show_ve_pointer)
+        self._ve_clear_sig.connect(self._clear_ve_pointer)
+        self._ve_card_sig.connect(self._show_ve_card)
+        self._ve_card_close_sig.connect(self._close_ve_card)
+        self._ve_hotkey_sig.connect(self._trigger_ve_hotkey)
+        self._ve_pointer_overlay = None
+        self._ve_card_widget = None
+        self._ve_wt_cb = None
+        self._ve_followup_cb = None
+        self._ve_regen_cb = None
         self._writing_show_sig.connect(self._show_writing_view)
         self._writing_answer_sig.connect(self._update_writing_view)
         self._writing_close_sig.connect(self._close_writing_view)
@@ -545,6 +552,13 @@ class MainWindow(QMainWindow):
             self._screen_ask_qt.activated.connect(self._send_screen_ask_hotkey)
         self._log_sig.emit(
             "SYS: Circle and Ask shortcut is Ctrl+Alt+J (" + _hotkey_scope + ").")
+        self._ve_hotkey = GlobalShortcut(
+            lambda: self._ve_hotkey_sig.emit(), ("ctrl", "alt", "e"))
+        _ve_scope = self._ve_hotkey.start()
+        if _ve_scope != "global":
+            self._ve_qt = QShortcut(QKeySequence("Ctrl+Alt+E"), self)
+            self._ve_qt.setContext(Qt.ShortcutContext.ApplicationShortcut)
+            self._ve_qt.activated.connect(self._trigger_ve_hotkey)
 
         # Mark 58: the start-up build, and the lines from the panels to the core.
         self._appearance_overlay = None
@@ -2560,66 +2574,6 @@ class MainWindow(QMainWindow):
         root = getattr(self, "_hud_root", None) or self.centralWidget()
         if hasattr(root, "set_screen_agent_active"):
             root.set_screen_agent_active(self._screen_agent_active)
-        self._sync_cursor_pip()
-
-    def _sync_cursor_pip(self):
-        if self._screen_agent_active or self._computer_control_active:
-            if self._cursor_pip is None:
-                try:
-                    self._cursor_border = GlowBorderOverlay()
-                    self._cursor_border.show()
-                    self._cursor_border.raise_()
-                    self._cursor_pip = CursorPipOverlay()
-                    self._cursor_pip.show()
-                    self._cursor_pip.raise_()
-                except Exception as exc:
-                    if self._cursor_border is not None:
-                        self._cursor_border.close()
-                        self._cursor_border.deleteLater()
-                    self._cursor_border = None
-                    if self._cursor_pip is not None:
-                        self._cursor_pip.close()
-                        self._cursor_pip.deleteLater()
-                    self._cursor_pip = None
-                    self._log.append_log(f"SYS: Cursor overlay unavailable: {exc}")
-                    return
-                try:
-                    hidden = hide_system_cursor()
-                except Exception as exc:
-                    self._log.append_log(f"ERR: Could not hide the system cursor: {exc}")
-                    try:
-                        restore_system_cursor()
-                    except Exception as restore_exc:
-                        self._cursor_pip.set_custom_pointer_visible(True)
-                        self._log.append_log(
-                            f"ERR: Could not restore the system cursor: {restore_exc}"
-                        )
-                    else:
-                        self._cursor_pip.set_custom_pointer_visible(False)
-                else:
-                    self._cursor_pip.set_custom_pointer_visible(
-                        hidden or sys.platform != "win32"
-                    )
-            return
-        try:
-            restore_system_cursor()
-        except Exception as exc:
-            self._log.append_log(f"ERR: Could not restore the system cursor: {exc}")
-            if self._cursor_pip is not None:
-                self._cursor_pip.set_custom_pointer_visible(True)
-            return
-        pip, self._cursor_pip = self._cursor_pip, None
-        if pip is not None:
-            pip.close()
-            pip.deleteLater()
-        border, self._cursor_border = self._cursor_border, None
-        if border is not None:
-            border.close()
-            border.deleteLater()
-
-    def _show_cursor_click(self, button: str):
-        if self._cursor_pip is not None:
-            self._cursor_pip.show_click(button)
 
     def _send_screen_ask_hotkey(self):
         """Route the shortcut through the normal voice command path on a worker."""
@@ -2649,7 +2603,6 @@ class MainWindow(QMainWindow):
         self._cancel_screen_selection()
         self._computer_control_active = False
         self._set_screen_agent_active(False)
-        self._sync_cursor_pip()
         super().closeEvent(event)
 
     # ── the coding agent, live ───────────────────────────────────────────────
@@ -3750,7 +3703,6 @@ class MainWindow(QMainWindow):
         """Refresh the computer-control switch and its visible blue perimeter."""
         enabled = bool(enabled)
         self._computer_control_active = enabled
-        self._sync_cursor_pip()
         if hasattr(self, "_computer_control_btn"):
             self._refresh_computer_control_btn()
         root = getattr(self, "_hud_root", None) or self.centralWidget()
@@ -4195,6 +4147,13 @@ class MainWindow(QMainWindow):
     # ────────────────────────────────────────────────────────────────────────────
 
     def _do_interrupt(self):
+        self._clear_ve_pointer()
+        self._close_ve_card()
+        if callable(self._ve_wt_cb):
+            try:
+                self._ve_wt_cb("cancel")
+            except Exception:
+                pass
         if self.on_interrupt:
             self.on_interrupt()
 
@@ -4269,6 +4228,91 @@ class MainWindow(QMainWindow):
         # A Gemini key, or a choice to run without one: a local engine needs no key.
         return bool(d.get("gemini_api_key") or d.get("local_only")
                     or str(providers.get("mode") or "").lower() == "pipeline")
+
+    def _show_ve_pointer(self, markers, active_index: int) -> None:
+        if self._ve_pointer_overlay is None:
+            from gui.visual_explainer_overlay import VisualPointerOverlay
+            self._ve_pointer_overlay = VisualPointerOverlay()
+        self._ve_pointer_overlay.show_markers(list(markers or []), active_index=int(active_index))
+
+    def _clear_ve_pointer(self) -> None:
+        if self._ve_pointer_overlay is not None:
+            self._ve_pointer_overlay.clear_markers()
+
+    def _show_ve_card(self, card, walkthrough: bool, wt_cb, followup_cb, regen_cb) -> None:
+        if self._ve_card_widget is None:
+            from gui.visual_explainer_overlay import ExplanationCardWidget
+            w = ExplanationCardWidget()
+            w.walkthrough_action.connect(self._dispatch_ve_wt)
+            w.followup_submitted.connect(self._dispatch_ve_followup)
+            w.regenerate_requested.connect(self._dispatch_ve_regen)
+            w.closed.connect(self._clear_ve_pointer)
+            self._ve_card_widget = w
+        self._ve_wt_cb = wt_cb
+        self._ve_followup_cb = followup_cb
+        self._ve_regen_cb = regen_cb
+        self._ve_card_widget.load_card(dict(card or {}), walkthrough=bool(walkthrough))
+
+    def _close_ve_card(self) -> None:
+        if self._ve_card_widget is not None:
+            self._ve_card_widget.hide()
+
+    def _dispatch_ve_wt(self, action: str) -> None:
+        if action == "cancel":
+            self._clear_ve_pointer()
+            self._close_ve_card()
+        if callable(self._ve_wt_cb):
+            try:
+                self._ve_wt_cb(action)
+            except Exception:
+                pass
+
+    def _dispatch_ve_followup(self, text: str) -> None:
+        if callable(self._ve_followup_cb):
+            try:
+                self._ve_followup_cb(text)
+            except Exception:
+                pass
+
+    def _dispatch_ve_regen(self) -> None:
+        if callable(self._ve_regen_cb):
+            try:
+                self._ve_regen_cb()
+            except Exception:
+                pass
+
+    def write_log(self, text: str) -> None:
+        self._log_sig.emit(str(text or ""))
+
+    def request_screen_selection(self, callback) -> None:
+        self._screen_select_sig.emit(callback)
+
+    def cancel_screen_selection(self) -> None:
+        self._screen_select_cancel_sig.emit()
+
+    def show_visual_pointer(self, markers: list, active_index: int = 0) -> None:
+        self._ve_pointer_sig.emit(list(markers or []), int(active_index))
+
+    def clear_visual_pointer(self) -> None:
+        self._ve_clear_sig.emit()
+
+    def show_explanation_card(self, card: dict, *, walkthrough: bool = False,
+                              on_walkthrough_action=None, on_followup=None,
+                              on_regenerate=None) -> None:
+        self._ve_card_sig.emit(
+            dict(card or {}), bool(walkthrough),
+            on_walkthrough_action, on_followup, on_regenerate,
+        )
+
+    def close_explanation_card(self) -> None:
+        self._ve_card_close_sig.emit()
+
+    def _trigger_ve_hotkey(self) -> None:
+        try:
+            from plugins.visual_explainer import run as _ve_run
+            _ve_run({"mode": "area", "question": "Explain this selected area."}, player=self)
+        except Exception as exc:
+            self._log_sig.emit(f"ERR: Visual Explainer shortcut failed: {exc}")
 
     def _show_setup(self):
         ov = SetupOverlay(self.centralWidget())

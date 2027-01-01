@@ -63,7 +63,6 @@ from __future__ import annotations
 import math
 import os
 import platform as _platform
-import random
 import re
 import threading
 import time
@@ -108,6 +107,7 @@ CHORD_GAP_S = 0.025    # between the keys of a chord, going down and coming up
 KEY_HOLD_S = 0.05      # how long the last key is held
 CLIPBOARD_S = 0.07     # the clipboard is asynchronous on every platform
 ASCII_INTERVAL = 0.012
+MAX_GLIDE_DURATION_S = 3.0
 
 
 # ---------------------------------------------------------------------------
@@ -139,6 +139,15 @@ class Point:
     def from_element(el: Element) -> "Point":
         cx, cy = el.center
         return Point(cx, cy, origin="element", label=el.label)
+
+
+@dataclass(frozen=True)
+class WindowPoint(Point):
+    """A point relative to a captured foreground window and its identity."""
+
+    window_pid: int = 0
+    window_handle: Any = None
+    window_title: str = ""
 
 
 Target = Union[Element, Point]
@@ -334,6 +343,61 @@ def _resolve(target: Target, action: str, *, for_typing: bool = False
     return Point.from_element(el), None
 
 
+def _window_offset(value: Any, size: int) -> int:
+    text = str(value).strip()
+    percentage = text.endswith("%")
+    number_text = text[:-1] if percentage else text
+    number = float(number_text)
+    if not math.isfinite(number):
+        raise ValueError("window coordinates must be finite numbers")
+    return int(number / 100 * size) if percentage else int(number)
+
+
+def foreground_window_point(x: Any, y: Any, *,
+                            label: str = "foreground-window target") -> WindowPoint:
+    """Resolve pixel or percentage offsets against the current foreground window."""
+    from core import screenview
+    screenview.ensure_per_monitor_dpi()
+    _app, title, pid, handle = screenview._foreground()
+    if not pid:
+        raise ValueError("could not identify the foreground window")
+    if screenview.is_own_pid(pid):
+        raise ValueError("the assistant's own window is not a target")
+    left, top, width, height = screenview._foreground_rect(handle, pid, 1.0)
+    if width <= 0 or height <= 0:
+        raise ValueError("could not read the foreground window bounds")
+    dx, dy = _window_offset(x, width), _window_offset(y, height)
+    if not (0 <= dx < width and 0 <= dy < height):
+        raise ValueError("window-relative point is outside the foreground window")
+    return WindowPoint(left + dx, top + dy, origin="user", label=label,
+                       window_pid=int(pid), window_handle=handle,
+                       window_title=str(title or ""))
+
+
+def _window_point_still_targets_foreground(point: WindowPoint) -> bool:
+    from core import screenview
+    _app, title, pid, handle = screenview._foreground()
+    if point.window_handle is not None:
+        if handle != point.window_handle:
+            return False
+    elif int(pid or 0) != point.window_pid or str(title or "") != point.window_title:
+        return False
+
+    if _OS == "windows":
+        import ctypes
+        from ctypes import wintypes
+        user32 = ctypes.WinDLL("user32")
+        user32.WindowFromPoint.argtypes = (wintypes.POINT,)
+        user32.WindowFromPoint.restype = wintypes.HWND
+        user32.GetAncestor.argtypes = (wintypes.HWND, wintypes.UINT)
+        user32.GetAncestor.restype = wintypes.HWND
+        hwnd = user32.WindowFromPoint(wintypes.POINT(point.x, point.y))
+        root = user32.GetAncestor(hwnd, 2) if hwnd else None
+        return bool(root) and int(root) == int(point.window_handle or 0)
+
+    return screenview.window_pid_at(point.x, point.y) == point.window_pid
+
+
 # A control this large is a container wearing a control's role: a page body, a
 # canvas, an editor surface. Its centre is the middle of the screen and clicking
 # there hits whatever happens to be under it. The aim is reported as imprecise
@@ -390,7 +454,7 @@ LANDING_SLACK_PX = 3
 # test for it (a run must end, not retry) - one string, one place.
 FAILSAFE = "aborted by the mouse-corner failsafe"
 
-_CURSOR_ACTION_LOCK = threading.Lock()
+_CURSOR_ACTION_LOCK = threading.RLock()
 
 
 def _escape_pressed() -> bool:
@@ -400,28 +464,27 @@ def _escape_pressed() -> bool:
     return bool(ctypes.windll.user32.GetAsyncKeyState(0x1B) & 0x8000)
 
 
-class SkydiveCursor:
-    """Low-level cursor motion used only after screenact validates a target."""
+class GlideClickCursor:
+    """Cursor glide and smooth-scroll engine behind the validated screen API.
 
-    def __init__(self, fps: int = 240, accel: float = 0.15, brake: float = 0.35,
-                 curve: float = 0.08, takeover_px: int = 40, speed: str = "fast"):
-        if (not math.isfinite(float(fps)) or fps <= 0
-                or not 0 < accel <= 1 or not 0 < brake <= 1):
-            raise ValueError("fps, accel, and brake must be positive")
-        if (not math.isfinite(curve) or curve < 0
-                or not math.isfinite(float(takeover_px)) or takeover_px <= 0):
-            raise ValueError("curve must be nonnegative and takeover_px must be positive")
+    The Bézier easing, swoop, and window-relative targeting adapt ITACHI's
+    GlideClick.cs; see LICENSE-ITACHI-GLIDECLICK.txt.
+    """
+
+    def __init__(self, fps: int = 125, takeover_px: int = 3,
+                 speed: str = "super_fast"):
+        if not math.isfinite(float(fps)) or fps <= 0:
+            raise ValueError("fps must be positive")
+        if not math.isfinite(float(takeover_px)) or takeover_px <= 0:
+            raise ValueError("takeover_px must be positive")
         self.speed = self._normalize_speed(speed)
         self.fps = fps
-        self.accel = accel
-        self.brake = brake
-        self.curve = curve
         self.takeover_px = takeover_px
         self._stop = threading.Event()
         self._active = threading.Event()
         self.last_error = ""
         self.last_position = (0, 0)
-        self._times, self._progress = self._build_profile(accel, brake)
+        self._times, self._progress = self._build_profile(0.22, 0.45)
 
     @staticmethod
     def _build_profile(accel: float, brake: float, samples: int = 1000
@@ -439,7 +502,7 @@ class SkydiveCursor:
 
     @staticmethod
     def _normalize_speed(speed: Optional[str]) -> str:
-        normalized = str(speed or "fast").strip().lower()
+        normalized = str(speed or "super_fast").strip().lower()
         if normalized == "insane":
             normalized = "super_fast"
         if normalized not in {"super_fast", "fast", "smooth"}:
@@ -462,7 +525,8 @@ class SkydiveCursor:
                 self.last_error = "the cursor motion was stopped"
             return True
         current = tuple(int(value) for value in pyautogui.position())
-        if math.dist(current, last) > self.takeover_px:
+        if (abs(current[0] - last[0]) > self.takeover_px
+                or abs(current[1] - last[1]) > self.takeover_px):
             self.last_error = "the user took over the mouse"
             return True
         return False
@@ -475,17 +539,34 @@ class SkydiveCursor:
         return True
 
     def move_to(self, x: int, y: int, duration: Optional[float] = None,
-                speed: Optional[str] = None) -> bool:
+                speed: Optional[str] = None, arc: bool = False) -> bool:
         with _CURSOR_ACTION_LOCK:
             self._stop.clear()
             self.last_error = ""
             self._active.set()
             try:
-                return self._glide(x, y, duration, self._normalize_speed(speed or self.speed))
+                return self._glide(x, y, duration,
+                                   self._normalize_speed(speed or self.speed), arc)
             finally:
                 self._active.clear()
 
-    def _glide(self, x: int, y: int, duration: Optional[float], speed: str) -> bool:
+    @staticmethod
+    def _bezier(t: float, x1: float, y1: float, x2: float, y2: float) -> float:
+        def at(u: float, a: float, b: float) -> float:
+            return (3 * (1 - u) ** 2 * u * a
+                    + 3 * (1 - u) * u ** 2 * b + u ** 3)
+
+        low, high = 0.0, 1.0
+        for _ in range(30):
+            mid = (low + high) / 2
+            if at(mid, x1, x2) < t:
+                low = mid
+            else:
+                high = mid
+        return at((low + high) / 2, y1, y2)
+
+    def _glide(self, x: int, y: int, duration: Optional[float],
+               speed: str, arc: bool) -> bool:
         from core import screenview
         screenview.ensure_per_monitor_dpi()
         end = _off_the_stop(int(x), int(y))
@@ -493,30 +574,22 @@ class SkydiveCursor:
             duration = float(duration)
             if not math.isfinite(duration) or duration <= 0:
                 raise ValueError("glide duration must be a positive finite number")
-            duration = min(max(duration, 0.05), 5.0)
+            duration = min(max(duration, 0.05), MAX_GLIDE_DURATION_S)
         start = tuple(int(value) for value in pyautogui.position())
         distance = math.dist(start, end)
         self.last_position = start
         if distance < 1:
             return True
         if duration is None:
-            base, per_px, longest = {
-                "super_fast": (0.04, 0.0025, 0.14),
-                "fast": (0.08, 0.008, 0.45),
-                "smooth": (0.18, 0.016, 1.2),
-            }[speed]
-            duration = min(base + per_px * math.sqrt(distance), longest)
+            duration_ms = 700.0 if arc else min(720.0, max(190.0, 190.0 + distance * 0.34))
+            duration = duration_ms / 1000.0
+            duration *= {"super_fast": 0.45, "fast": 1.0, "smooth": 1.35}[speed]
+        elif arc:
+            duration = float(duration)
+        if duration is not None:
+            duration = min(max(duration, 0.05), MAX_GLIDE_DURATION_S)
 
         dx, dy = end[0] - start[0], end[1] - start[1]
-        bend_sign = random.choice((-1, 1))
-        bend = (-dy * self.curve * bend_sign,
-                dx * self.curve * bend_sign)
-        p0 = start
-        p1 = (start[0] + dx * 0.3 + bend[0],
-              start[1] + dy * 0.3 + bend[1])
-        p2 = (start[0] + dx * 0.7 + bend[0] * 0.5,
-              start[1] + dy * 0.7 + bend[1] * 0.5)
-        p3 = end
         started = time.perf_counter()
         last = start
         with _high_resolution_timer():
@@ -524,14 +597,20 @@ class SkydiveCursor:
                 if self._interrupted(last):
                     return False
                 t = min((time.perf_counter() - started) / duration, 1.0)
-                progress = self._progress_at(t)
-                u = 1.0 - progress
-                px = (u ** 3 * p0[0] + 3 * u ** 2 * progress * p1[0]
-                      + 3 * u * progress ** 2 * p2[0] + progress ** 3 * p3[0])
-                py = (u ** 3 * p0[1] + 3 * u ** 2 * progress * p1[1]
-                      + 3 * u * progress ** 2 * p2[1] + progress ** 3 * p3[1])
-                last = _off_the_stop(int(round(px)), int(round(py)))
-                pyautogui.moveTo(*last, duration=0)
+                if arc:
+                    progress = t ** 3 * (t * (6 * t - 15) + 10)
+                    lift = -28 * math.sin(progress * math.pi)
+                    px = start[0] + dx * progress
+                    py = start[1] + dy * progress + lift
+                else:
+                    px = start[0] + dx * self._bezier(t, 0.3, 0.05, 0.15, 1.0)
+                    py = start[1] + dy * self._bezier(t, 0.5, 0.0, 0.2, 1.0)
+                commanded = _off_the_stop(int(round(px)), int(round(py)))
+                pyautogui.moveTo(*commanded, duration=0)
+                try:
+                    last = tuple(int(value) for value in pyautogui.position())
+                except Exception:
+                    last = commanded
                 self.last_position = last
 
                 if t >= 1.0:
@@ -612,7 +691,7 @@ def _high_resolution_timer():
     return timer_period()
 
 
-_cursor = SkydiveCursor()
+_cursor = GlideClickCursor()
 
 
 def stop_glide() -> bool:
@@ -681,55 +760,23 @@ def _place(x: int, y: int, duration: float = MOVE_S) -> None:
                         f"nothing was pressed")
 
 
-# ---------------------------------------------------------------------------
-# Pointer
-# ---------------------------------------------------------------------------
-def _glide_to(x: int, y: int) -> tuple[int, int]:
-    """Skydive-style glide: fast plunge, crisp deceleration flare, exact stop."""
-    from core import screenview
-    screenview.ensure_per_monitor_dpi()
-    x, y = _off_the_stop(int(x), int(y))
-    try:
-        start_x, start_y = pyautogui.position()
-        distance = ((x - int(start_x)) ** 2 + (y - int(start_y)) ** 2) ** 0.5
-    except Exception:
-        distance = 0
-    if distance > 0:
-        # Insanely fast skydive plunge with crisp flare right onto the target.
-        duration = min(0.14, max(0.04, distance / 8500.0))
-        tween = (getattr(pyautogui, "easeOutQuint", None)
-                 or getattr(pyautogui, "easeOutQuart", None)
-                 or getattr(pyautogui, "easeOutCubic", None)
-                 or getattr(pyautogui, "easeOutQuad", None)
-                 or getattr(pyautogui, "easeInOutQuad", None))
-        pyautogui.moveTo(x, y, duration=duration, tween=tween)
-        try:
-            at_x, at_y = pyautogui.position()
-            if int(at_x) != x or int(at_y) != y:
-                pyautogui.moveTo(x, y, duration=0)
-        except Exception:
-            pass
-    _verify_landing(x, y)
-    return x, y
-
-
 def click(target: Target, *, button: str = "left", clicks: int = 1,
           expect_process: str = "", hold: tuple = (),
-          on_click: Optional[Callable[[str], None]] = None) -> Act:
+          speed: Optional[str] = None, arc: bool = False) -> Act:
     """Click a target without racing another explicit cursor glide."""
     if not _CURSOR_ACTION_LOCK.acquire(False):
         return _fail("click", "another cursor action is already in progress")
     try:
         return _click_unlocked(target, button=button, clicks=clicks,
                                expect_process=expect_process, hold=hold,
-                               on_click=on_click)
+                               speed=speed, arc=arc)
     finally:
         _CURSOR_ACTION_LOCK.release()
 
 
 def _click_unlocked(target: Target, *, button: str = "left", clicks: int = 1,
                     expect_process: str = "", hold: tuple = (),
-                    on_click: Optional[Callable[[str], None]] = None) -> Act:
+                    speed: Optional[str] = None, arc: bool = False) -> Act:
     """Click a control.
 
     `expect_process` is the executable the caller believes owns this control.
@@ -757,11 +804,18 @@ def _click_unlocked(target: Target, *, button: str = "left", clicks: int = 1,
 
     warnings: list[str] = _aim_warnings(target)
     try:
-        # Smoothly glide to the target rather than teleporting, pause briefly,
-        # and verify landing before pressing any button.
-        x, y = _glide_to(point.x, point.y)
+        if not _cursor.move_to(point.x, point.y, speed=speed, arc=arc):
+            return _fail(action, _cursor.last_error or "the cursor glide was cancelled",
+                         target=point.label, origin=point.origin,
+                         point=(point.x, point.y))
+        x, y = _cursor.last_position
         time.sleep(HOVER_S)
         _verify_landing(x, y)
+
+        if isinstance(point, WindowPoint) and not _window_point_still_targets_foreground(point):
+            return _fail(action, "the foreground window changed or another window is covering the target; nothing was clicked",
+                         target=point.label, origin=point.origin,
+                         point=(point.x, point.y))
 
         if _lands_on_self(point.x, point.y):
             return _fail(action, SELF_POINT, target=point.label,
@@ -780,11 +834,6 @@ def _click_unlocked(target: Target, *, button: str = "left", clicks: int = 1,
                             interval=0.06 if clicks > 1 else 0.0)
         finally:
             _release_keys(held)
-        if on_click is not None:
-            try:
-                on_click(btn)
-            except Exception as exc:
-                warnings.append(f"the click ripple could not be shown: {exc}")
         time.sleep(AFTER_CLICK_S)
     except Exception as e:
         if type(e).__name__ == "FailSafeException":
@@ -980,7 +1029,8 @@ def set_value(target: Target, value: float) -> Act:
         return _fail("set_value", f"the value could not be set: {e}", target=point.label)
 
 
-def hover(target: Target) -> Act:
+def hover(target: Target, *, duration: Optional[float] = None,
+          speed: Optional[str] = None, arc: bool = False) -> Act:
     """Move the cursor onto something without pressing anything.
 
     Menus that open on hover, tooltips that hold the only readable label, a
@@ -988,7 +1038,7 @@ def hover(target: Target) -> Act:
     them need this, and none of them needs a click that might commit to
     something.
     """
-    result = glide(target)
+    result = glide(target, duration=duration, speed=speed, arc=arc)
     if not result.ok:
         return result
     return Act(ok=True, action="hover", target=result.target, origin=result.origin,
@@ -996,13 +1046,12 @@ def hover(target: Target) -> Act:
 
 
 def glide(target: Target, *, duration: Optional[float] = None,
-          speed: Optional[str] = None) -> Act:
-    """Move to a requested pointer position with a verified skydive glide.
+          speed: Optional[str] = None, arc: bool = False) -> Act:
+    """Move to a requested pointer position with a verified Bezier glide.
 
-    This is for explicit pointer movement and hover requests. Clicks and other
-    low-level placement keep their short, straight approach so the cursor does
-    not trigger unrelated hover menus on its way. `speed` selects the default
-    timing profile when no explicit duration is supplied.
+    This is for explicit movement, hover, and click approaches. `speed` selects
+    the default timing profile when no explicit duration is supplied; `arc`
+    adds a swooping path.
     """
     ok, why = available()
     if not ok:
@@ -1012,7 +1061,7 @@ def glide(target: Target, *, duration: Optional[float] = None,
         return refusal
     assert point is not None
     try:
-        if not _cursor.move_to(point.x, point.y, duration, speed=speed):
+        if not _cursor.move_to(point.x, point.y, duration, speed=speed, arc=arc):
             return _fail("move", _cursor.last_error or "the cursor glide was cancelled",
                          target=point.label, origin=point.origin,
                          point=(point.x, point.y))
@@ -1054,7 +1103,10 @@ def _drag_unlocked(start: Target, end: Target, *, duration: float = 0.45) -> Act
         # has started cannot be taken back halfway.
         if _lands_on_self(b.x, b.y):
             return _fail("drag", SELF_POINT, target=b.label, origin=b.origin)
-        ax, ay = _glide_to(a.x, a.y)
+        if not _cursor.move_to(a.x, a.y, speed="fast"):
+            return _fail("drag", _cursor.last_error or "the cursor glide was cancelled",
+                         target=a.label, origin=a.origin)
+        ax, ay = _cursor.last_position
         bx, by = _off_the_stop(int(b.x), int(b.y))
         if _lands_on_self(ax, ay):
             return _fail("drag", SELF_POINT, target=a.label, origin=a.origin)
